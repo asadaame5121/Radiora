@@ -8,6 +8,7 @@
 //! Every edit validates before mutating: a rejected edit leaves the outline unchanged.
 mod edit;
 mod lifecycle;
+mod split_join;
 
 use super::block::Presence;
 use super::id::{BlockId, TrashEntryId};
@@ -82,7 +83,7 @@ pub struct Outline {
     /// Live document roots. Their relative order is not a product decision yet.
     documents: Vec<BlockId>,
     trash: BTreeMap<TrashEntryId, TrashEntry>,
-    /// Purged IDs. They are never issued again.
+    /// Purged IDs and IDs removed by a join. They are never issued again.
     retired: BTreeSet<BlockId>,
 }
 
