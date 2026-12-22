@@ -270,7 +270,7 @@ legacyのcheck/testは既存の--node-modules-dir=auto経由でdeno.lockを再�
 lock運用は移行時に確認する。 docsは既存の折返し/表記を維持し、全体へのdeno fmtは適用していない。
 
 一次資料: [mise lock](https://mise.jdx.dev/dev-tools/mise-lock.html)、
-[固定mise-actionのinstall/checksum実装](https://github.com/jdx/mise-action/blob/5228313ee0372e111a38da051671ca30fc5a96db/src/index.ts)、
+[固定mise-actionのinstall/checksum実装](https://github.com/jdx/mise-action/blob/409a78585f16b1cb5a75497118d8054c35839b01/src/index.ts)、
 [Rust backend 2026.10.17](https://github.com/jdx/mise/blob/v2026.10.17/src/plugins/core/rust.rs)、
 [actionlint](https://github.com/rhysd/actionlint/tree/v1.7.12/docs)、
 [zizmor動作モード/閾値](https://docs.zizmor.sh/usage/)。
@@ -454,6 +454,9 @@ protectionのrequiredへ追加する操作は未実施。
 - quality-weekly.ymlのjobをmise-actionで版固定（Node 22.23.4、Deno
   2.9.3）に変更し、setup-node/setup-denoを廃止した。 incremental cache、artifact、Windowsのvisual
   baselineは保持。release.ymlの署名・配布条件は変更していない。
+- 2026-12-22:
+  mise-actionをv5.6.2（commit固定）へ更新した。旧版はWindowsでの展開に`unzip`を必要とし、
+  それが無いrunnerではtool導入で停止した。新版はPowerShellの`Expand-Archive`を使う。mise本体の版とsha256は変えていない。
 - **未接続（保留）**: Alloy model-checkのjobとRust proptest
   PBTのjob。別作業で作成中のため、そのCI接続は
   本節では行わない。完成後にverify:extendedと週次workflowへ接続し、V/E/A項目との対応を検証対応計画に記録する。
