@@ -13,7 +13,7 @@ domain/adapterの製品機能はまだ未接続。2026-11-19にTauri hostの実�
 | core               | petgraph 0.8.3                     | graph表現・探索。std/stable_graphのみ。graph indexを永続ID/DTOへ漏らさない                                         |
 | core               | pulldown-cmark 0.13.6              | 名前抽出/本文リンク解析。default無効、HTML renderer/CLI不要。CommonMark拡張と既存Markdown表示の一致はV05/V07で検証 |
 | core               | unicode-normalization 0.1.26       | 名前/検索のNFKC。小文字化/空白規則は名前契約に従う                                                                 |
-| core/infra/desktop | serde 1.0.229 / serde_json 1.0.154 | 型と境界DTO/backup manifest/fixture。derive有効。coreのJSONはtestのみ。deserialize後の意味的validationは別途必須   |
+| core/infra/desktop | serde 1.0.230 / serde_json 1.0.157 | 型と境界DTO/backup manifest/fixture。derive有効。coreのJSONはtestのみ。deserialize後の意味的validationは別途必須   |
 | core/infra         | thiserror 2.0.21                   | 型付きdomain/storage error。原因を保持し、desktopからの外部公開内容を制御                                          |
 | core/infra         | uuid 1.29.0                        | coreはstd/serde、infraのみv7発行feature。core関数は発行済みIDを入力する                                            |
 | infra              | loro 1.16.2                        | 単一Doc/Undo/差分。logging有効、未使用counter/jsonpath無効                                                         |
@@ -40,6 +40,11 @@ rusqliteだけを修正版を同梱する最小版0.41.1（libsqlite3-sys 0.39.1
 update -p loro-internal --precise 1.16.2 で互換版へ固定した。
 lock再生成/更新ではこの制約と全workspace checkを再確認する。registry内のソースは変更しない。 Tauri 3
 alphaは採用しない。crate名のmajorが異なるTauri familyを同一patch版へ揃える必要はない。
+
+2026-12-22: `cargo deny check` の失敗に対応するため、該当crateだけを更新した。 直接依存はserde
+1.0.230（1.0.229がyanked）とserde_json 1.0.157（RUSTSEC-2026-0649/0650/0659）。 推移依存はurl
+2.5.9（RUSTSEC-2026-0592）、cookie 0.18.4（RUSTSEC-2026-0594）、pin-project-lite
+0.2.19（0.2.17がyanked）。Loro/rusqlite/Tauriの版は変えていない。
 
 ## 役割と先送り
 
