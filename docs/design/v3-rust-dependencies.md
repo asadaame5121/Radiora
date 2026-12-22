@@ -13,6 +13,7 @@ domain/adapterの製品機能はまだ未接続。2026-11-19にTauri hostの実�
 | core               | petgraph 0.8.3                     | graph表現・探索。std/stable_graphのみ。graph indexを永続ID/DTOへ漏らさない                                         |
 | core               | pulldown-cmark 0.13.6              | 名前抽出/本文リンク解析。default無効、HTML renderer/CLI不要。CommonMark拡張と既存Markdown表示の一致はV05/V07で検証 |
 | core               | unicode-normalization 0.1.26       | 名前/検索のNFKC。小文字化/空白規則は名前契約に従う                                                                 |
+| core               | unicode-segmentation 1.13.3        | Enter分割点の書記素境界（#404）。既存lockのtransitive版を直接依存へ固定。2026-12-11追加、ユーザー確認待ち           |
 | core/infra/desktop | serde 1.0.229 / serde_json 1.0.154 | 型と境界DTO/backup manifest/fixture。derive有効。coreのJSONはtestのみ。deserialize後の意味的validationは別途必須   |
 | core/infra         | thiserror 2.0.21                   | 型付きdomain/storage error。原因を保持し、desktopからの外部公開内容を制御                                          |
 | core/infra         | uuid 1.29.0                        | coreはstd/serde、infraのみv7発行feature。core関数は発行済みIDを入力する                                            |

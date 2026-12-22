@@ -10,11 +10,13 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-/// One internal link destination and the byte range of its URL in the source.
+/// One internal link destination, the byte range of its URL, and the byte range of the whole
+/// link syntax (label and destination, or the whole reference definition) in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InternalLink {
     pub target: BlockId,
     pub url_range: Range<usize>,
+    pub span: Range<usize>,
 }
 
 fn parser_options() -> Options {
@@ -34,11 +36,18 @@ fn locate(source: &str, from: usize, to: usize, url: &str) -> Option<Range<usize
 /// destination.
 pub fn internal_links(markdown: &str) -> Vec<InternalLink> {
     let mut ranges: BTreeMap<usize, InternalLink> = BTreeMap::new();
-    let mut found = |url: &str, from: usize, to: usize| {
+    let mut found = |url: &str, from: usize, span: &Range<usize>| {
         if let Ok(target) = parse_block_link_url(url)
-            && let Some(url_range) = locate(markdown, from, to, url)
+            && let Some(url_range) = locate(markdown, from, span.end, url)
         {
-            ranges.insert(url_range.start, InternalLink { target, url_range });
+            ranges.insert(
+                url_range.start,
+                InternalLink {
+                    target,
+                    url_range,
+                    span: span.clone(),
+                },
+            );
         }
     };
     let events = Parser::new_ext(markdown, parser_options()).into_offset_iter();
@@ -61,7 +70,7 @@ pub fn internal_links(markdown: &str) -> Vec<InternalLink> {
                 if inline {
                     open.push((dest_url.to_string(), span.clone(), span.start + 1));
                 } else if link_type == LinkType::Autolink {
-                    found(&dest_url, span.start, span.end);
+                    found(&dest_url, span.start, &span);
                 }
                 if !inline {
                     open.push((String::new(), span, usize::MAX));
@@ -71,7 +80,7 @@ pub fn internal_links(markdown: &str) -> Vec<InternalLink> {
                 if let Some((url, link, label_end)) = open.pop()
                     && label_end != usize::MAX
                 {
-                    found(&url, label_end, link.end);
+                    found(&url, label_end, &link);
                 }
             }
             _ => {
@@ -88,7 +97,7 @@ pub fn internal_links(markdown: &str) -> Vec<InternalLink> {
             .get(span.clone())
             .and_then(|text| text.find("]:"))
             .map_or(span.start, |offset| span.start + offset + 2);
-        found(&dest, after_label, span.end);
+        found(&dest, after_label, &span);
     }
     ranges.into_values().collect()
 }
