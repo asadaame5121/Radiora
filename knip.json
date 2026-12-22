@@ -10,6 +10,7 @@
 	],
 	"entry": [
 		"src/main.ts",
+		"src/v3/main.ts",
 		"scripts/**/*.ts",
 		"src/**/*_test.ts",
 		"tests/**/*.ts",

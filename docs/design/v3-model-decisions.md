@@ -474,7 +474,7 @@ model公開世代）と`topics[].blocks[]`（`id`/`parentId`/`depth`/`kind`、`k
 ### 残る実装・証拠
 
 - 読取りcommand/DTO/version
-  tokenは[v3 IPC read model](v3-ipc-read-model.md)で決定・Rust側実装済み（#403）。
+  tokenは[v3 IPC read model](v3-ipc-read-model.md)で決定・実装済み（#403。読取り表示まで）。
   書込みcommand、複合command、workspace共通Undoの配線は残る。
 - 採用済みの入力/IME/構造操作の区切り、autosaveとの独立、再起動時の空履歴を製品UIで検証する。
 - 別paneのUndoでは対象通知と明示移動、現在のeditorでは有効なcaret復帰を検証する。

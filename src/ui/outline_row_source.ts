@@ -10,4 +10,9 @@ export type OutlineRowSource = {
 	readonly text: string;
 	readonly collapsed: boolean;
 	readonly referenceStub?: boolean;
+	/** Set on a v3 reference item: `text` is then the target's body, empty unless it is live. */
+	readonly reference?: {
+		readonly heading: string | null;
+		readonly state: "live" | "trashed" | "missing";
+	};
 };

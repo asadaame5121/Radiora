@@ -48,9 +48,18 @@ description = "Run tests for changed files; --staged selects staged paths (worki
 raw_args = true
 run = "deno run -A scripts/test_changed.ts"
 
+[tasks."desktop:v3"]
+description = "Open the v3 app in development: the saved outline (read-only) over Tauri invoke; RADIORA_V3_DATA_DIR selects the workspace"
+run = "deno run --allow-run=node,cargo --allow-net=127.0.0.1:5173 scripts/v3_desktop_dev.ts"
+
+[tasks."desktop:v3:fixture"]
+description = "Write the synthetic v3 workspace into a new folder: mise run desktop:v3:fixture <dir>"
+usage = 'arg "<dir>" help="folder to create; must not hold a workspace yet"'
+run = "cargo run -p radiora-infra --features test-support --example write_fixture --locked -- {{usage.dir}}"
+
 [tasks."desktop:mock"]
 description = "Open the v3 Tauri mock shell: the existing UI on the Vite mock server inside the radiora-desktop window"
-run = "deno run --allow-run=node,cargo --allow-net=127.0.0.1:5173 scripts/v3_desktop_mock.ts"
+run = "deno run --allow-run=node,cargo --allow-net=127.0.0.1:5173 scripts/v3_desktop_dev.ts --mock-shell"
 
 [tasks."verify:rust:portable"]
 description = "Check core and infra without the desktop OS dependencies"
