@@ -14,7 +14,7 @@ serverから表示する。UIの`/api/*`呼出しはVite middleware（`scripts/m
 mise run desktop:mock
 ```
 
-`scripts/v3_desktop_mock.ts`が`127.0.0.1:5173`でViteを起動し、応答を確認してから
+`scripts/v3_desktop_dev.ts --mock-shell`が`127.0.0.1:5173`でViteを起動し、応答を確認してから
 `cargo run -p radiora-desktop`を実行する。windowを閉じるとViteも停止する。
 ポートは`crates/radiora-desktop/tauri.conf.json`の`devUrl`と一致させる。
 起動前に入口`src/ui/main.ts`を一度要求して変換を温めるが、Viteのcacheがない初回は
@@ -31,7 +31,7 @@ worktree外へ向けてから実行する。
 | `crates/radiora-desktop/src/lib.rs`      | composition root。tracing初期化と`tauri::Builder`の実行のみ                            |
 | `crates/radiora-desktop/build.rs`        | `tauri_build::build()`。生成物`gen/`はgit管理しない                                    |
 | `crates/radiora-desktop/tauri.conf.json` | `devUrl`、window、iconの設定。bundleは無効                                             |
-| `scripts/v3_desktop_mock.ts`             | Viteとhostの起動・停止の調停                                                           |
+| `scripts/v3_desktop_dev.ts`              | Viteとhostの起動・停止の調停                                                           |
 
 `custom-protocol` featureを付けないbuildはTauriのdev modeになり、`devUrl`を表示して
 `frontendDist`を埋め込まない。そのため`dist/`がなくてもbuild・clippy・testは通る。
@@ -40,7 +40,8 @@ worktree外へ向けてから実行する。
 
 - **invoke/DTO:** #403で読取りcommand `read_saved_workspace`
   と、それだけを許可するcapabilityを追加した （[v3 IPC read model](v3-ipc-read-model.md)）。mock
-  shellのUIはまだ呼ばない。書込みcommandはfeat Bで追加する。
+  shellのUIは呼ばず、v3の画面（`mise run desktop:v3`、`v3.html`）が呼ぶ。書込みcommandはfeat
+  Bで追加する。
 - **CSP:** dev serverを表示するため`csp: null`。製品assetを埋め込むrelease経路（T-09）で CSPとWorker
   assetを決める。
 - **release build:** mock APIはVite middlewareにしか存在しないため、`--release`は拒否する。

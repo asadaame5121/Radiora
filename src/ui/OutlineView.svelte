@@ -17,57 +17,57 @@
 
 	let {
 		viewport,
-		draggedId,
-		onDragStart,
-		onDragEnd,
-		outlineContextBreadcrumb,
-		outlineContextBreadcrumbItems,
+		draggedId = null,
+		onDragStart = () => undefined,
+		onDragEnd = () => undefined,
+		outlineContextBreadcrumb = "",
+		outlineContextBreadcrumbItems = [],
 		outlineContextTitle,
 		registerEnsureMounted = () => () => undefined,
-		hoisted,
-		canClearHoist,
+		hoisted = false,
+		canClearHoist = false,
 		clearHoistReason,
-		onClearHoist,
+		onClearHoist = () => undefined,
 		visibleRows,
 		vocabulary,
 		loading,
 		hasSnapshot = false,
 		snapshotItemsLength,
 		selectedId,
-		internalReferenceCompletion,
-		inlineLinkCompletion,
+		internalReferenceCompletion = null,
+		inlineLinkCompletion = null,
 		relationTypeDefinitions,
-		stashItemIdsLength,
-		knotsLength,
-		openBreadcrumb,
+		stashItemIdsLength = 0,
+		knotsLength = 0,
+		openBreadcrumb = () => undefined,
 		createRoot,
 		handlers,
 		helpers,
 	}: {
 		viewport: OutlineVirtualViewportController;
-		draggedId: string | null;
-		onDragStart: (id: string) => void;
-		onDragEnd: () => void;
-		outlineContextBreadcrumb: string;
-		outlineContextBreadcrumbItems: readonly T[];
+		draggedId?: string | null;
+		onDragStart?: (id: string) => void;
+		onDragEnd?: () => void;
+		outlineContextBreadcrumb?: string;
+		outlineContextBreadcrumbItems?: readonly T[];
 		outlineContextTitle: string;
 		registerEnsureMounted?: (port: EnsureOutlineRowMounted) => () => void;
-		hoisted: boolean;
-		canClearHoist: boolean;
-		clearHoistReason: string | undefined;
-		onClearHoist: () => void;
+		hoisted?: boolean;
+		canClearHoist?: boolean;
+		clearHoistReason?: string;
+		onClearHoist?: () => void;
 		visibleRows: readonly VisibleRow<T>[];
 		vocabulary: UiVocabulary;
 		loading: boolean;
 		hasSnapshot?: boolean;
 		snapshotItemsLength: number;
 		selectedId: string | null;
-		internalReferenceCompletion: InternalReferenceCompletionState | null;
-		inlineLinkCompletion: InlineLinkCompletionState | null;
+		internalReferenceCompletion?: InternalReferenceCompletionState | null;
+		inlineLinkCompletion?: InlineLinkCompletionState | null;
 		relationTypeDefinitions?: readonly RelationTypeDefinition[];
-		stashItemIdsLength: number;
-		knotsLength: number;
-		openBreadcrumb: (id: string) => void;
+		stashItemIdsLength?: number;
+		knotsLength?: number;
+		openBreadcrumb?: (id: string) => void;
 		/** Omit when the caller cannot create rows; the create buttons are then hidden. */
 		createRoot?: () => void;
 		handlers: OutlineRowHandlers<T>;

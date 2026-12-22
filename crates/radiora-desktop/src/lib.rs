@@ -1,9 +1,9 @@
 //! Tauri host and composition root: tracing, the workspace host, the commands and the main
 //! window. Wiring only; the request protocol lives in `radiora_core::app`.
 //!
-//! The main window still loads the stage A mock shell (the Vite dev server started with
+//! By default the main window loads the stage A mock shell (the Vite dev server started with
 //! `vite --mode mock`). The saved read model is served by `read_saved_workspace` (#403); the
-//! v3 adapter and screen that call it follow in a later PR.
+//! v3 page that calls it (`v3.html`) is selected by `mise run desktop:v3`.
 //!
 //! The workspace opens from `RADIORA_V3_DATA_DIR` when set, otherwise from the app-local data
 //! directory (`%LOCALAPPDATA%\dev.radiora.v3` on Windows). It never touches v2 data.

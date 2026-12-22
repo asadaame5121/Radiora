@@ -372,34 +372,14 @@ mod tests {
         }
     }
 
-    /// The contract recorded in `docs/design/v3-ipc-read-model.md`.
+    /// The contract recorded in `docs/design/v3-ipc-read-model.md`. The same file is parsed by
+    /// the frontend schema test (`vitest/v3/saved_workspace_dto.test.ts`).
     #[test]
     fn the_saved_workspace_serializes_to_the_recorded_shape() {
+        let recorded: serde_json::Value =
+            serde_json::from_str(include_str!("../contract/saved_workspace.json")).expect("json");
         let dto = SavedWorkspaceDto::try_from(sample()).expect("within limits");
-        assert_eq!(
-            serde_json::to_value(&dto).expect("json"),
-            json!({
-                "generation": 7,
-                "topics": [{
-                    "blocks": [
-                        {"id": ROOT, "parentId": null, "depth": 0,
-                         "kind": "block", "body": "根\r\n🌱", "bodyVersion": "v-root"},
-                        {"id": CHILD, "parentId": ROOT, "depth": 1,
-                         "kind": "block", "body": "子", "bodyVersion": "v-child"},
-                        {"id": LIVE_REF, "parentId": CHILD, "depth": 2,
-                         "kind": "reference", "heading": "見出し",
-                         "target": {"id": CHILD, "state": "live",
-                                    "body": "子", "bodyVersion": "v-child"}},
-                        {"id": TRASHED_REF, "parentId": ROOT, "depth": 1,
-                         "kind": "reference", "heading": null,
-                         "target": {"id": TRASHED, "state": "trashed"}},
-                        {"id": MISSING_REF, "parentId": ROOT, "depth": 1,
-                         "kind": "reference", "heading": null,
-                         "target": {"id": MISSING, "state": "missing"}}
-                    ]
-                }]
-            })
-        );
+        assert_eq!(serde_json::to_value(&dto).expect("json"), recorded);
     }
 
     #[test]

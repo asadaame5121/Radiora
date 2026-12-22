@@ -108,6 +108,31 @@ JSONのfield名は camelCase。
 - UIは `kind` で分岐し、`message` は表示用（日本語）。SQL・path・Loroの内部表現を含めない。
 - `blockId` は `body_too_large` のときだけ値を持ち、他は`null`。
 
+## 画面側の構成と状態（3本目のPR）
+
+| ファイル（`src/v3/`）                | 役割                                                                                                                   |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `saved_workspace_dto.ts`             | 応答・errorのruntime schema。未知field・本文上限・UUIDv7に加え、1 Topicが前順の1本の木であることとIDの一意性も検査する |
+| `saved_workspace_port.ts`            | Controllerが依存するportと`SavedWorkspaceReadError`                                                                    |
+| `tauri_saved_workspace_adapter.ts`   | `@tauri-apps/api`をimportする唯一のmodule                                                                              |
+| `saved_outline_projection.ts`        | DTO→既存Outline Viewの行（`OutlineRowSource`）への純粋変換                                                             |
+| `saved_outline_controller.svelte.ts` | 下表のstateのowner                                                                                                     |
+| `SavedOutlineScreen.svelte`          | 既存`OutlineView`へ読取り専用でpropsを渡すView                                                                         |
+
+| state             | 正本・寿命                                              | writer              | 失効                                                                                 |
+| ----------------- | ------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------ |
+| 保存済みworkspace | 正本はbackend。画面は描画用snapshot                     | `load`              | 最新要求だけが公開し、古い`generation`では置き換えない。失敗時は前回のsnapshotを残す |
+| 選択・折りたたみ  | Controller（画面session）。保存しない（fold保存は#408） | `select` / `toggle` | 再読込で消えた行の分だけ外す                                                         |
+| loading・error    | Controller                                              | `load`              | 次の成功、`dispose`                                                                  |
+
+- adapterはbackendのerror
+  kindをそのまま渡し、応答がschemaに合わなければ`invalid_response`、errorとして
+  解釈できない拒否は`transport`とする。`busy`等の自動再試行はせず、「再読込」で読み直す。
+- 参照項目は代表の本文を表示し、`trashed`は「参照先はゴミ箱内」、`missing`は「参照先が見つかりません」と
+  区別する。代表への移動などの作り込みはfeat C。
+- 起動は`mise run desktop:v3`。合成fixtureで見る場合は`mise run desktop:v3:fixture <dir>`で作り、
+  `RADIORA_V3_DATA_DIR`に同じfolderを指定する。
+
 ## 検証
 
 - Rust: `crates/radiora-desktop/src/dto.rs`（DTO契約: 形、未知field拒否、上限、error kind、version
@@ -119,4 +144,10 @@ JSONのfield名は camelCase。
   複数root、入れ子、参照項目、ゴミ箱内の代表、Missingの参照先（未知IDと完全削除）、ゴミ箱内のTopic、
   日本語・emoji・結合文字・CRLFを含む。read modelの解決は `workspace/read_model_tests.rs`
   でも確かめる。
-- TypeScript側のruntime validation・invoke adapter・Outline画面への接続は#403の3本目のPRで行う。
+- Rust・TypeScript共通の契約:
+  `crates/radiora-desktop/contract/saved_workspace.json`。Rustはserialize結果との一致、
+  TypeScriptはschemaでの受理を確かめる。
+- TypeScript: `vitest/v3/`（schema、adapter、要求世代・`generation`・失敗時の保持）、
+  `stories/saved-outline-screen.stories.ts`（契約fileの表示、空、`busy`からの再読込）、
+  `tests/v3_ui_boundary_test.ts`（`@tauri-apps`のimportはadapterだけ、v3からstorage・v2
+  serviceを直接importしない）。

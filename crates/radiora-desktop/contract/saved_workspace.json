@@ -1,0 +1,54 @@
+{
+	"generation": 7,
+	"topics": [
+		{
+			"blocks": [
+				{
+					"id": "0190a6e0-0000-7000-8000-000000000001",
+					"parentId": null,
+					"depth": 0,
+					"kind": "block",
+					"body": "根\r\n🌱",
+					"bodyVersion": "v-root"
+				},
+				{
+					"id": "0190a6e0-0000-7000-8000-000000000002",
+					"parentId": "0190a6e0-0000-7000-8000-000000000001",
+					"depth": 1,
+					"kind": "block",
+					"body": "子",
+					"bodyVersion": "v-child"
+				},
+				{
+					"id": "0190a6e0-0000-7000-8000-000000000003",
+					"parentId": "0190a6e0-0000-7000-8000-000000000002",
+					"depth": 2,
+					"kind": "reference",
+					"heading": "見出し",
+					"target": {
+						"id": "0190a6e0-0000-7000-8000-000000000002",
+						"state": "live",
+						"body": "子",
+						"bodyVersion": "v-child"
+					}
+				},
+				{
+					"id": "0190a6e0-0000-7000-8000-000000000004",
+					"parentId": "0190a6e0-0000-7000-8000-000000000001",
+					"depth": 1,
+					"kind": "reference",
+					"heading": null,
+					"target": { "id": "0190a6e0-0000-7000-8000-000000000006", "state": "trashed" }
+				},
+				{
+					"id": "0190a6e0-0000-7000-8000-000000000005",
+					"parentId": "0190a6e0-0000-7000-8000-000000000001",
+					"depth": 1,
+					"kind": "reference",
+					"heading": null,
+					"target": { "id": "0190a6e0-0000-7000-8000-000000000007", "state": "missing" }
+				}
+			]
+		}
+	]
+}
