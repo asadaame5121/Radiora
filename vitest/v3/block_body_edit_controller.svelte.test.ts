@@ -162,6 +162,15 @@ describe("when to save", () => {
 		expect(backend.appended).toEqual(["a1確定"]);
 	});
 
+	it("reports text being composed as unsaved although the editor holds it back", async () => {
+		const { editing } = await setup();
+		editing.compositionStart(A);
+		expect(editing.statusOf(A)).toBe("unsaved");
+		expect(editing.statusOf(B)).toBe("saved");
+		editing.compositionEnd(A);
+		expect(editing.statusOf(A)).toBe("saved");
+	});
+
 	it("saves the earlier input when a composition is cancelled", async () => {
 		const { backend, editing } = await setup();
 		editing.input(A, "a1");

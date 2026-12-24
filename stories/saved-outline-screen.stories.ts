@@ -138,6 +138,36 @@ export const EditAndSave: Story = {
 	},
 };
 
+const steadyBackend = new FakeWorkspaceBackend({ 1: "本文" });
+const steadyAdapter = {
+	save: (request) => steadyBackend.save(request),
+	retryPending: () => steadyBackend.retryPending(),
+	reopen: () => steadyBackend.reopen(),
+	read: async () => {
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		return steadyBackend.read();
+	},
+} satisfies SavedWorkspacePort & BlockBodyPort;
+
+/** The read after a save stays in the background: it must not move the rows while typing. */
+export const SaveKeepsRowsStill: Story = {
+	args: screenOn(steadyAdapter),
+	play: async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const editor = await openEditor(canvasElement, uuid(1));
+		const tree = canvas.getByRole("tree");
+		const tops = new Set<number>();
+		const observer = new MutationObserver(() => tops.add(tree.getBoundingClientRect().top));
+		observer.observe(canvasElement, { childList: true, subtree: true, characterData: true });
+		const reads = steadyBackend.calls.read;
+		await type(editor, "続きの本文");
+		await waitFor(() => expect(steadyBackend.calls.read).toBeGreaterThan(reads));
+		await waitFor(() => expect(canvas.getByRole("status")).toHaveTextContent(/^\s*保存済み/));
+		observer.disconnect();
+		await expect(tops.size).toBe(1);
+	},
+};
+
 const conflictBackend = new FakeWorkspaceBackend({ 1: "元の本文" });
 
 /** Another editing place saved first: the draft stays until the user overwrites or discards. */

@@ -58,7 +58,7 @@ export class BlockBodyEditController {
 	readonly #timers = new AutosaveTimers((id) => void this.save(id));
 	readonly #due = new Set<string>();
 	#sent: Promise<void> = Promise.resolve();
-	#composingId: string | null = null;
+	#composingId = $state<string | null>(null);
 	#disposed = false;
 	readonly #port: BlockBodyPort;
 	readonly #source: SavedBodySource;
@@ -94,10 +94,10 @@ export class BlockBodyEditController {
 
 	statusOf(id: string): BodySaveStatus {
 		const draft = this.#drafts.get(id);
-		if (!draft) return "saved";
-		if (draft.problem) return draft.problem.kind;
+		if (draft?.problem) return draft.problem.kind;
 		if (this.#sending && this.#unsettled?.blockId === id) return "saving";
-		if (!isEdited(draft)) return "saved";
+		// The editor hands over composed text (IME) only once it is confirmed.
+		if (this.#composingId !== id && (!draft || !isEdited(draft))) return "saved";
 		return this.#failure ? "stopped" : "unsaved";
 	}
 

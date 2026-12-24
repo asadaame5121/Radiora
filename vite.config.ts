@@ -8,5 +8,14 @@ export default defineConfig(({ mode }) => ({
 		(plugin) => plugin !== null,
 	),
 	resolve: mode === "test" ? { conditions: ["browser"] } : undefined,
+	// Generated output and spikes hold tens of thousands of files; watching them blocked the first
+	// page for minutes on Windows.
+	server: {
+		watch: {
+			ignored: ["target", "spikes", "reports", "coverage", "dist*", ".agents", ".opencode"].map(
+				(directory) => `${import.meta.dirname.replaceAll("\\", "/")}/${directory}/**`,
+			),
+		},
+	},
 	build: { target: "es2022" },
 }));

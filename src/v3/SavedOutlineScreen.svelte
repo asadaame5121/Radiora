@@ -30,6 +30,8 @@
 	};
 
 	const rows = $derived(editableOutlineRows(controller.rows, (id) => editing.draftText(id)));
+	/** Every save reads again; showing that would move the rows for a moment after each autosave. */
+	const firstLoading = $derived(controller.loading && !controller.loaded);
 	const canRetry = $derived(
 		editing.failure !== null || controller.error?.kind === "persist_pending",
 	);
@@ -96,7 +98,7 @@
 		{/if}
 		<button
 			type="button"
-			disabled={controller.loading || editing.recovering}
+			disabled={firstLoading || editing.recovering}
 			onclick={() => editing.reload()}
 		>
 			再読込
@@ -134,7 +136,7 @@
 			outlineContextTitle="アウトライン"
 			visibleRows={rows}
 			vocabulary={DEFAULT_UI_VOCABULARY}
-			loading={controller.loading}
+			loading={firstLoading}
 			hasSnapshot={controller.loaded}
 			snapshotItemsLength={controller.blockCount}
 			selectedId={controller.selectedId}
