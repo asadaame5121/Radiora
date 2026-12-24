@@ -467,6 +467,14 @@ model公開世代）と`topics[].blocks[]`（`id`/`parentId`/`depth`/`kind`、`k
 本文版tokenはそのBlockのLoroTextに触れたop集合から作るopaque digestとした。
 詳細は[v3 IPC：保存済みread modelのcommandとDTO](v3-ipc-read-model.md)を正本とする。
 
+本文の保存（2026-12-22決定、2026-12-24、#419 feat B）:
+commandは`save_block_body`・`retry_pending_save`・
+`reopen_workspace`。上表の「その文書」は単一のLoroDoc、つまりworkspace全体と解釈し、未耐久の変更が残る間は
+後続の書込みと読取りをすべて止める。「再読込」は耐久化済みの状態からの開き直しで、draftは残し、失敗した保存を
+同じ要求IDで送り直す。対象か祖先がゴミ箱内のBlockへの本文保存は拒否する。receiptには保存時点の本文版を記録する。
+自動retryはdesktop層で行う。保存の契機・改行・draftの所有は[UI所有契約](ui-state-ownership.md)
+「v3の本文編集」を正本とする。
+
 作業開始時のfeat分割: A command/DTO/invoke adapterと保存済みread modelの読取り、B
 本文の編集・保存・本文版・競合・retry/失敗表示、 C
 参照項目の表示・反映・代表への移動・Missing/ゴミ箱表示、D
@@ -476,8 +484,8 @@ model公開世代）と`topics[].blocks[]`（`id`/`parentId`/`depth`/`kind`、`k
 ### 残る実装・証拠
 
 - 読取りcommand/DTO/version
-  tokenは[v3 IPC read model](v3-ipc-read-model.md)で決定・実装済み（#403。読取り表示まで）。
-  書込みcommand、複合command、workspace共通Undoの配線は残る。
+  tokenは[v3 IPC read model](v3-ipc-read-model.md)で決定・実装済み（#403）。
+  本文の保存・競合・retryも実装済み（#419）。複合command、workspace共通Undoの配線は残る。
 - 採用済みの入力/IME/構造操作の区切り、autosaveとの独立、再起動時の空履歴を製品UIで検証する。
 - 別paneのUndoでは対象通知と明示移動、現在のeditorでは有効なcaret復帰を検証する。
   navigation・draft/focusの所有と要求失効を維持し、履歴managerから画面を直接変更しない。

@@ -40,8 +40,8 @@ worktree外へ向けてから実行する。
 
 - **invoke/DTO:** #403で読取りcommand `read_saved_workspace`
   と、それだけを許可するcapabilityを追加した （[v3 IPC read model](v3-ipc-read-model.md)）。mock
-  shellのUIは呼ばず、v3の画面（`mise run desktop:v3`、`v3.html`）が呼ぶ。書込みcommandはfeat
-  Bで追加する。
+  shellのUIは呼ばず、v3の画面（`mise run desktop:v3`、`v3.html`）が呼ぶ。本文保存の書込みcommandは
+  #419で追加した。
 - **CSP:** dev serverを表示するため`csp: null`。製品assetを埋め込むrelease経路（T-09）で CSPとWorker
   assetを決める。
 - **release build:** mock APIはVite middlewareにしか存在しないため、`--release`は拒否する。

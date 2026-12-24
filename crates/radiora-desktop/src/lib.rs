@@ -2,8 +2,8 @@
 //! window. Wiring only; the request protocol lives in `radiora_core::app`.
 //!
 //! By default the main window loads the stage A mock shell (the Vite dev server started with
-//! `vite --mode mock`). The saved read model is served by `read_saved_workspace` (#403); the
-//! v3 page that calls it (`v3.html`) is selected by `mise run desktop:v3`.
+//! `vite --mode mock`). The v3 page (`v3.html`), which reads the saved workspace (#403) and saves
+//! bodies (#419) over these commands, is selected by `mise run desktop:v3`.
 //!
 //! The workspace opens from `RADIORA_V3_DATA_DIR` when set, otherwise from the app-local data
 //! directory (`%LOCALAPPDATA%\dev.radiora.v3` on Windows). It never touches v2 data.
@@ -12,9 +12,12 @@
 mod command_names;
 mod commands;
 mod dto;
+mod error_dto;
 mod host;
+mod saving;
+mod write_dto;
 
-use host::{Unavailable, WorkspaceHost};
+use host::WorkspaceHost;
 use std::path::PathBuf;
 use tauri::{App, Manager};
 use tracing_subscriber::EnvFilter;
@@ -30,7 +33,12 @@ pub fn run() -> Result<(), tauri::Error> {
     init_tracing();
     tracing::info!("starting the Radiora v3 desktop host");
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::read_saved_workspace,])
+        .invoke_handler(tauri::generate_handler![
+            commands::read_saved_workspace,
+            commands::save_block_body,
+            commands::retry_pending_save,
+            commands::reopen_workspace,
+        ])
         .setup(|app| {
             let host = open_workspace(app);
             app.manage(host);
@@ -48,7 +56,7 @@ fn open_workspace(app: &App) -> WorkspaceHost {
         Ok(dir) => WorkspaceHost::open(&dir),
         Err(error) => {
             tracing::error!(%error, "could not resolve the data directory");
-            WorkspaceHost::unavailable(Unavailable::DataDirectory, None)
+            WorkspaceHost::without_data_dir()
         }
     }
 }

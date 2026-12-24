@@ -18,18 +18,21 @@ export type InlineSemanticLinksProjection = {
 	readonly diagnostics: readonly InlineSemanticLinkDiagnostic[];
 };
 
-/** Inline body editing. Without it, rows show their text read-only. */
+/**
+ * Inline body editing. Without it, rows show their text read-only; a v3 reference item always does.
+ * Only taking the text is required, the other callbacks belong to optional editor features.
+ */
 export type OutlineRowEditingHandlers<T extends OutlineRowSource> = {
 	updateLocalText: (id: string, textarea: HTMLTextAreaElement) => void;
-	updateEditorSelection: (id: string, textarea: HTMLTextAreaElement) => void;
-	discardUntouchedEmptyItem: (id: string) => void;
-	handleKeydown: (
+	updateEditorSelection?: (id: string, textarea: HTMLTextAreaElement) => void;
+	discardUntouchedEmptyItem?: (id: string) => void;
+	handleKeydown?: (
 		event: KeyboardEvent,
 		row: VisibleRow<T>,
 		textarea: HTMLTextAreaElement,
 		compositionGuard?: boolean,
 	) => void;
-	openEditorInternalReference: (destination: string) => void | Promise<void>;
+	openEditorInternalReference?: (destination: string) => void | Promise<void>;
 };
 
 /** Drag-and-drop placement. Without it, rows are not draggable. */

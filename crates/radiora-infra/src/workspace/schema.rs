@@ -86,15 +86,14 @@ pub(super) fn find(tree: &LoroTree, id: BlockId, include_deleted: bool) -> Resul
     Ok(None)
 }
 
-/// Creates an empty Topic root at the end of the document order.
-pub(super) fn create_document(doc: &LoroDoc, id: BlockId) -> Result<()> {
+/// Creates an empty Topic root at the end of the document order and returns its body.
+pub(super) fn create_document(doc: &LoroDoc, id: BlockId) -> Result<LoroText> {
     let tree = tree(doc);
     let node = tree.create(TreeParentId::Root)?;
     let meta = tree.get_meta(node)?;
     meta.insert(NODE_ID, id.to_string())?;
     meta.insert(NODE_KIND, KIND_BLOCK)?;
-    meta.insert_container(NODE_TEXT, LoroText::new())?;
-    Ok(())
+    Ok(meta.insert_container(NODE_TEXT, LoroText::new())?)
 }
 
 /// `true` for `kind = "block"`, `false` for a reference item; other kinds are not guessed.
@@ -162,6 +161,21 @@ pub(super) fn is_trash_marked(tree: &LoroTree, node: TreeID) -> Result<bool> {
         None | Some(ValueOrContainer::Value(LoroValue::Null)) => false,
         Some(_) => true,
     })
+}
+
+/// `true` when the node or any ancestor carries a trash mark: the rule by which the read model
+/// leaves a Block out, for a single node.
+pub(super) fn is_in_trash(tree: &LoroTree, node: TreeID) -> Result<bool> {
+    let mut current = node;
+    loop {
+        if is_trash_marked(tree, current)? {
+            return Ok(true);
+        }
+        match tree.parent(current) {
+            Some(TreeParentId::Node(parent)) => current = parent,
+            _ => return Ok(false),
+        }
+    }
 }
 
 pub(super) fn block_id_of(tree: &LoroTree, node: TreeID) -> Result<BlockId> {

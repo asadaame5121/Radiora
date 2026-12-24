@@ -83,7 +83,7 @@
 	style={`--depth:${row.depth}`}
 	onfocusout={(event) => {
 		if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-		editing?.discardUntouchedEmptyItem(row.item.id);
+		editing?.discardUntouchedEmptyItem?.(row.item.id);
 	}}
 	role="treeitem"
 	aria-selected={selectedId === row.item.id}
@@ -124,16 +124,16 @@
 				{#if row.item.reference.heading}<strong>{row.item.reference.heading}</strong>{/if}
 			</p>
 		{/if}
-		{#if editing}
+		{#if editing && !row.item.reference}
 			<MarkdownEditor
 				value={row.item.text}
 				itemId={row.item.id}
 				onFocus={() => { if (selectedId !== row.item.id) handlers.selectOccurrence(row.item.id); }}
 				onChange={(_value, textarea) => editing.updateLocalText(row.item.id, textarea)}
-				onSelectionChange={(textarea) => editing.updateEditorSelection(row.item.id, textarea)}
+				onSelectionChange={(textarea) => editing.updateEditorSelection?.(row.item.id, textarea)}
 				onKeydown={(event, textarea, compositionGuard) =>
-					editing.handleKeydown(event, row, textarea, compositionGuard)}
-				onInternalReference={editing.openEditorInternalReference}
+					editing.handleKeydown?.(event, row, textarea, compositionGuard)}
+				onInternalReference={(destination) => void editing.openEditorInternalReference?.(destination)}
 			/>
 		{:else}
 			<p class="row-text">{row.item.text}</p>

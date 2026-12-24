@@ -1,6 +1,6 @@
 use radiora_core::model::{BlockId, IdError};
 
-/// Failures of the document adapter and its durable store. Request/version protocol errors
+/// Failures of the document adapter and its durable store. Request protocol errors
 /// belong to `radiora_core::app::CommandError`; this type reaches callers wrapped in a
 /// `StoreFailure`, or directly from `WorkspaceStore::open`.
 #[derive(Debug, thiserror::Error)]
