@@ -7,7 +7,7 @@
 
 use super::error::{Result, WorkspaceError};
 use super::issue_block_id;
-use super::store::Store;
+use super::store::{STORE_SCHEMA_VERSION, Store};
 use loro::{ExportMode, LoroDoc, LoroMap, LoroText, LoroTree, TreeID, TreeParentId};
 use radiora_core::model::BlockId;
 use std::collections::HashMap;
@@ -161,6 +161,21 @@ pub fn set_write_failure(path: &Path, enabled: bool) -> Result<()> {
     } else {
         "DROP TRIGGER fixture_reject_update;"
     })?;
+    Ok(())
+}
+
+/// Makes the workspace at `path` refuse to open (or open again) by changing its stored schema
+/// version from a second connection.
+///
+/// # Errors
+///
+/// Fails on SQLite errors.
+pub fn set_unopenable(path: &Path, enabled: bool) -> Result<()> {
+    let version = if enabled { -1 } else { STORE_SCHEMA_VERSION };
+    rusqlite::Connection::open(path)?.execute(
+        "UPDATE store_meta SET value = ?1 WHERE key = 'schema_version'",
+        [version.to_string()],
+    )?;
     Ok(())
 }
 

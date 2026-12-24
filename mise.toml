@@ -49,7 +49,7 @@ raw_args = true
 run = "deno run -A scripts/test_changed.ts"
 
 [tasks."desktop:v3"]
-description = "Open the v3 app in development: the saved outline (read-only) over Tauri invoke; RADIORA_V3_DATA_DIR selects the workspace"
+description = "Open the v3 app in development: the saved outline with body editing over Tauri invoke; RADIORA_V3_DATA_DIR selects the workspace"
 run = "deno run --allow-run=node,cargo --allow-net=127.0.0.1:5173 scripts/v3_desktop_dev.ts"
 
 [tasks."desktop:v3:fixture"]

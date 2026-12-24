@@ -1,8 +1,12 @@
-//! Tauri commands: validation at the boundary, then the coordinator on a blocking thread.
+//! Tauri commands: validation at the boundary, then the workspace on a blocking thread.
 //! No domain logic lives here. Names are listed in `command_names.rs`.
 
-use crate::dto::{ErrorDto, ReadSavedWorkspaceRequest, SavedWorkspaceDto};
-use crate::host::{Coordinator, WorkspaceHost, reader};
+use crate::dto::{ReadSavedWorkspaceRequest, SavedWorkspaceDto, parse_request};
+use crate::error_dto::ErrorDto;
+use crate::host::{Workspace, WorkspaceHost, reader, reopen};
+use crate::saving::{retry_pending, save_with_retry};
+use crate::write_dto::{EmptyRequest, ReopenedDto, SavedBodyDto, parse_save};
+use serde_json::Value;
 use std::sync::Mutex;
 use tauri::State;
 
@@ -11,24 +15,69 @@ use tauri::State;
 #[tauri::command]
 pub async fn read_saved_workspace(
     host: State<'_, WorkspaceHost>,
-    request: Option<serde_json::Value>,
+    request: Option<Value>,
 ) -> Result<SavedWorkspaceDto, ErrorDto> {
-    let ReadSavedWorkspaceRequest {} = ReadSavedWorkspaceRequest::parse(request)?;
-    let handle = host.coordinator()?;
-    tauri::async_runtime::spawn_blocking(move || read_saved(&handle))
+    let ReadSavedWorkspaceRequest {} = parse_request(request)?;
+    blocking(&host, read_saved).await
+}
+
+/// Saves the body of one Block written against `baseBodyVersion`. Answers only once the change is
+/// durable; a failing save is retried here before it is reported.
+#[tauri::command]
+pub async fn save_block_body(
+    host: State<'_, WorkspaceHost>,
+    request: Option<Value>,
+) -> Result<SavedBodyDto, ErrorDto> {
+    let request = parse_save(request)?;
+    blocking(&host, move |workspace| {
+        save_with_retry(workspace, &request, std::thread::sleep)
+    })
+    .await
+}
+
+/// Tries once more to make the applied change durable. Never applies anything again.
+#[tauri::command]
+pub async fn retry_pending_save(
+    host: State<'_, WorkspaceHost>,
+    request: Option<Value>,
+) -> Result<SavedBodyDto, ErrorDto> {
+    let EmptyRequest {} = parse_request(request)?;
+    blocking(&host, retry_pending).await
+}
+
+/// Opens the workspace again from its durable state when a change is pending or it is broken.
+#[tauri::command]
+pub async fn reopen_workspace(
+    host: State<'_, WorkspaceHost>,
+    request: Option<Value>,
+) -> Result<ReopenedDto, ErrorDto> {
+    let EmptyRequest {} = parse_request(request)?;
+    blocking(&host, |workspace| {
+        reopen(workspace).map(|reopened| ReopenedDto { reopened })
+    })
+    .await
+}
+
+/// Runs `work` on a blocking thread: SQLite I/O and the writer lock are synchronous.
+async fn blocking<T: Send + 'static>(
+    host: &WorkspaceHost,
+    work: impl FnOnce(&Mutex<Workspace>) -> Result<T, ErrorDto> + Send + 'static,
+) -> Result<T, ErrorDto> {
+    let handle = host.handle();
+    tauri::async_runtime::spawn_blocking(move || work(&handle))
         .await
         .map_err(|error| {
-            tracing::error!(%error, "reading the saved workspace did not complete");
+            tracing::error!(%error, "a workspace command did not complete");
             ErrorDto::storage()
         })?
 }
 
 /// The body of `read_saved_workspace`, callable without a Tauri runtime.
-pub(crate) fn read_saved(handle: &Mutex<Coordinator>) -> Result<SavedWorkspaceDto, ErrorDto> {
-    let coordinator = reader(handle)?;
-    let view = coordinator.view().map_err(|error| {
+pub(crate) fn read_saved(handle: &Mutex<Workspace>) -> Result<SavedWorkspaceDto, ErrorDto> {
+    let workspace = reader(handle)?;
+    let view = workspace.coordinator()?.view().map_err(|error| {
         tracing::warn!(%error, "the saved read model was refused");
-        ErrorDto::from_read(&error)
+        ErrorDto::from(&error)
     })?;
     SavedWorkspaceDto::try_from(view)
 }
@@ -36,7 +85,7 @@ pub(crate) fn read_saved(handle: &Mutex<Coordinator>) -> Result<SavedWorkspaceDt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::ErrorKind;
+    use crate::error_dto::ErrorKind;
     use crate::host::DATABASE_FILE;
     use radiora_infra::workspace::fixture::{bodies, representative};
     use serde_json::{Value, json};
@@ -50,7 +99,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temporary directory");
         let ids = representative(&dir.path().join(DATABASE_FILE)).expect("fixture");
         let host = WorkspaceHost::open(dir.path());
-        let handle = host.coordinator().expect("available");
+        let handle = host.handle();
         let dto = read_saved(&handle).expect("read");
         let json = serde_json::to_value(&dto).expect("json");
 
@@ -121,7 +170,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temporary directory");
         representative(&dir.path().join(DATABASE_FILE)).expect("fixture");
         let host = WorkspaceHost::open(dir.path());
-        let handle = host.coordinator().expect("available");
+        let handle = host.handle();
         let text = serde_json::to_string(&read_saved(&handle).expect("read")).expect("json");
         let dir_text = dir.path().display().to_string();
         for leak in [
@@ -153,69 +202,18 @@ mod tests {
     fn a_read_during_a_write_is_refused_instead_of_waiting() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let host = WorkspaceHost::open(dir.path());
-        let handle = host.coordinator().expect("available");
+        let handle = host.handle();
         let writing = handle.lock().expect("hold the writer");
         assert_eq!(read_saved(&handle).expect_err("busy").kind, ErrorKind::Busy);
         drop(writing);
         assert!(read_saved(&handle).is_ok());
     }
 
-    /// A change applied in memory but not yet durable is never published: the read is refused
-    /// with `persist_pending` until the retry makes it durable.
-    #[test]
-    fn an_unsaved_change_is_never_read() {
-        use radiora_core::app::{DocumentCommand, Request, RequestId};
-        use radiora_infra::workspace::fixture::set_write_failure;
-        use radiora_infra::workspace::issue_block_id;
-        use uuid::Uuid;
-
-        let dir = tempfile::tempdir().expect("temporary directory");
-        let host = WorkspaceHost::open(dir.path());
-        let handle = host.coordinator().expect("available");
-        let block = issue_block_id().expect("id");
-        let request = |base, command| Request {
-            id: RequestId::new(Uuid::now_v7()),
-            base,
-            command,
-        };
-        handle
-            .lock()
-            .expect("writer")
-            .execute(request(0, DocumentCommand::CreateDocument { id: block }))
-            .expect("create");
-        let saved = read_saved(&handle).expect("read");
-
-        let path = dir.path().join(DATABASE_FILE);
-        set_write_failure(&path, true).expect("inject a write failure");
-        let edit = DocumentCommand::UpdateBody {
-            id: block,
-            body: "未保存".into(),
-        };
-        assert!(
-            handle
-                .lock()
-                .expect("writer")
-                .execute(request(1, edit))
-                .is_err()
-        );
-        assert_eq!(
-            read_saved(&handle).expect_err("withheld").kind,
-            ErrorKind::PersistPending
-        );
-
-        set_write_failure(&path, false).expect("remove the failure");
-        handle.lock().expect("writer").retry().expect("retry");
-        let after = read_saved(&handle).expect("read");
-        assert!(after.generation > saved.generation);
-        let row = serde_json::to_value(&after.topics[0].blocks[0]).expect("json");
-        assert_eq!(row["body"], json!("未保存"));
-    }
-
     #[test]
     fn an_unavailable_workspace_reports_its_kind() {
-        let host = WorkspaceHost::unavailable(crate::host::Unavailable::Unreadable, None);
+        let host = WorkspaceHost::without_data_dir();
         assert_eq!(
-            host.coordinator().err().expect("unavailable").kind,
+            read_saved(&host.handle()).expect_err("unavailable").kind,
             ErrorKind::WorkspaceUnavailable
         );
     }

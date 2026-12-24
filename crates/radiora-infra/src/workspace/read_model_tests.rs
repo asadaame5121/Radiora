@@ -2,7 +2,10 @@
 
 use super::fixture::{FixtureBuilder, bodies, representative};
 use super::*;
-use radiora_core::app::{BlockContent, BlockView, DocumentCommand, Request, TargetView};
+use radiora_core::app::{
+    BlockContent, BlockView, CommandError, DocumentCommand, DocumentCoordinator, PlanError,
+    Request, TargetView,
+};
 
 fn temp_path() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("temporary directory");
@@ -102,9 +105,9 @@ fn body_versions_follow_only_their_own_block_and_survive_reopening() {
     let before = store.committed_view().expect("view");
     let request = Request {
         id: RequestId::new(Uuid::now_v7()),
-        base: 0,
         command: DocumentCommand::UpdateBody {
             id: ids.combining,
+            base: version_of(&before, ids.combining),
             body: "edited".into(),
         },
     };
@@ -132,6 +135,47 @@ fn body_versions_follow_only_their_own_block_and_survive_reopening() {
         .committed_view()
         .expect("view");
     assert_eq!(reopened, after);
+}
+
+/// The write side refuses exactly the Blocks the read model leaves out or shows without a body
+/// of their own, including a Block that is in the trash only through its ancestor.
+#[test]
+fn bodies_are_saved_only_for_the_blocks_the_read_model_shows_with_a_body() {
+    let (_dir, path) = temp_path();
+    let ids = representative(&path).expect("fixture");
+    let mut app = DocumentCoordinator::new(WorkspaceStore::open(&path).expect("open"));
+    let before = app.view().expect("view");
+    let mut save = |id| {
+        app.execute(Request {
+            id: RequestId::new(Uuid::now_v7()),
+            command: DocumentCommand::UpdateBody {
+                id,
+                base: BodyVersion::new("any"),
+                body: "x".into(),
+            },
+        })
+    };
+    type Refusal = fn(BlockId) -> PlanError;
+    let refusals: [(BlockId, Refusal); 9] = [
+        (ids.trashed, PlanError::Trashed),
+        (ids.trashed_child, PlanError::Trashed),
+        (ids.trashed_topic, PlanError::Trashed),
+        (ids.live_reference, PlanError::NoBody),
+        (ids.trashed_reference, PlanError::NoBody),
+        (ids.unknown_reference, PlanError::NoBody),
+        (ids.unknown, PlanError::UnknownBlock),
+        (ids.purged, PlanError::UnknownBlock),
+        // Live and owning its body: only the version is wrong.
+        (ids.reference_child, PlanError::BodyConflict),
+    ];
+    for (id, refusal) in refusals {
+        let error = save(id).expect_err("refused");
+        assert!(
+            matches!(&error, CommandError::Plan(plan) if *plan == refusal(id)),
+            "{error}"
+        );
+    }
+    assert_eq!(app.view().expect("view"), before);
 }
 
 #[test]

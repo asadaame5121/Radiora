@@ -1,0 +1,32 @@
+{
+	"saveRequest": {
+		"requestId": "0190a6e0-0000-7000-8000-0000000000a1",
+		"blockId": "0190a6e0-0000-7000-8000-000000000001",
+		"baseBodyVersion": "v-root",
+		"body": "根\r\n🌱"
+	},
+	"saved": {
+		"requestId": "0190a6e0-0000-7000-8000-0000000000a1",
+		"blockId": "0190a6e0-0000-7000-8000-000000000001",
+		"bodyVersion": "v-root-2",
+		"generation": 8,
+		"replayed": false
+	},
+	"reopened": { "reopened": true },
+	"errorKinds": [
+		"invalid_request",
+		"workspace_unavailable",
+		"busy",
+		"persist_pending",
+		"persist_failed",
+		"nothing_to_retry",
+		"recovery_required",
+		"body_conflict",
+		"block_not_found",
+		"block_in_trash",
+		"reference_item",
+		"request_reused",
+		"body_too_large",
+		"storage"
+	]
+}

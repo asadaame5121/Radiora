@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SavedOutlineController } from "../../src/v3/saved_outline_controller.svelte.ts";
 import type { BlockRowDto, SavedWorkspaceDto } from "../../src/v3/saved_workspace_dto.ts";
-import { SavedWorkspaceReadError } from "../../src/v3/saved_workspace_port.ts";
+import { WorkspaceCommandError } from "../../src/v3/workspace_command_error.ts";
 import { block, uuid, workspace } from "./saved_workspace_fixture.ts";
 
 /** A port whose reads settle by hand, in any order. */
@@ -25,7 +25,7 @@ async function loadedWith(saved: SavedWorkspaceDto) {
 }
 
 const texts = (controller: SavedOutlineController) => controller.rows.map((row) => row.item.text);
-const busy = () => new SavedWorkspaceReadError("busy", "保存中");
+const busy = () => new WorkspaceCommandError("busy", "保存中");
 
 describe("SavedOutlineController", () => {
 	it("shows Topics, depth and order, and hides descendants of collapsed rows", async () => {

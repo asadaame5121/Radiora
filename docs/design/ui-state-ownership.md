@@ -1,7 +1,7 @@
 # UI state ownership・writer・寿命
 
 > **v3での位置づけ（2026-11-23）**:
-> 本書はv2現行実装の契約である。v3では[ADR 0004](../adr/0004-v3-loro-workspace-source-of-truth.md)と[v3決定事項](v3-model-decisions.md)を正本とし、本書の書換えは該当する実装PRで行う。
+> 本書はv2現行実装の契約である。v3では[ADR 0004](../adr/0004-v3-loro-workspace-source-of-truth.md)と[v3決定事項](v3-model-decisions.md)を正本とし、本書の書換えは該当する実装PRで行う。v3の契約は末尾の「v3の本文編集」に置く。
 
 2026-10-04。Issue [#295](https://github.com/asadaame5121/Radiora/issues/295)、親Issue
 [#294](https://github.com/asadaame5121/Radiora/issues/294) の実装契約。 照合基点は main
@@ -796,3 +796,38 @@ PR base: main `6a9089c`（PR #322反映済み）。 `App.svelte` に残存して
   失効、保存失敗、連打と再試行を検証する。
 - 残る範囲: 可視行配列の再構築、startup cache保存、全配置開閉、構造編集時の全reload、
   入力時の更新伝播、仮想化。全コンポーネントの再描画問題が解消したとは扱わない。 main反映は未確認。
+
+## v3の本文編集（#419、2026-12-24）
+
+v3の画面（`src/v3/`）だけの契約で、上のv2のownerとは状態を共有しない。command・DTOは
+[v3 IPC](v3-ipc-read-model.md)を正本とする。
+
+| 状態 / 正本                      | owner                                      | writer・公開操作                                 | 寿命・失効                                                         |
+| -------------------------------- | ------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------ |
+| 保存済みworkspace / backend      | `SavedOutlineController`（描画用snapshot） | `load`                                           | 最新要求だけが公開し、古い`generation`では置き換えない             |
+| 選択・折りたたみ / 画面session   | `SavedOutlineController`                   | `select` / `toggle`                              | 読み直しで消えた行の分だけ外す                                     |
+| 本文draft / 未保存入力           | `BlockBodyEditController`（Block単位）     | `input`、`overwrite`、`discard`                  | 保存後のread modelが同じ本文を示すか、利用者が破棄するまで保持する |
+| 競合・保存拒否 / draftに付く     | 同上                                       | 保存の応答、`overwrite` / `resubmit` / `discard` | 解決の操作。拒否は次の入力でも判定し直す                           |
+| 決着していない要求・全体の失敗   | 同上                                       | 保存の応答、`retry` / `reload`                   | 成功で解除。画面を閉じるまで保持する                               |
+| 保存の契機のtimer・変換中のBlock | 同上（timerは`AutosaveTimers`、非Rune）    | `input`、`compositionStart` / `compositionEnd`   | 保存・`dispose`で解放する                                          |
+
+- **writerは一つ**。本文を書く画面は同じ`BlockBodyPort`とControllerを使う。書込みは1件ずつ送る。
+- 契機は入力停止500
+  ms、入力が続く間は最長5秒、blur・選択変更・Ctrl+Sで即時。IME変換中のBlockは送らず、
+  確定後に数え直す。500 msと5秒は初期値で、測定して見直してよい。
+- 選択変更は保存を開始してからすぐ受理し、完了を待たない。結果はBlock
+  IDへ確定するので、選択が変わっても
+  取り違えない。「再読込」は`flushForNavigation`の完了を待つ。画面が増えたら共通navigationから同じ操作を呼ぶ。
+- 応答が失われた要求は、同じIDと内容で1回だけ自動で送り直す。それでも不明なら全体の失敗とし、`retry`・
+  `reload`の後にも同じ要求を先に送る。追加の入力はその決着後に、保存された本文版を基にして送る。
+- 全体の失敗の間も、最後に保存済みとして読んだ内容の表示、選択、入力は続けられる。
+- 競合中のBlockは自動保存しない。「自分の内容で上書き」は表示中の最新の本文版を基に、新しい要求IDで送る。
+- 編集欄はLFだけを扱う。保存時に元の本文で最も多い改行形式へ戻し（同数ならLF）、改行形式だけの違いは
+  編集とみなさない。
+- 参照項目は代表の保存済み本文を示し、入力中のdraftは反映しない。
+- **制限**:
+  ウィンドウを閉じるときに未保存のdraftを確認しない。保存前・失敗中・競合中の入力は失われる。
+  扱いは再起動復元のfeat Dで決める。
+- 回帰証拠:
+  `vitest/v3/block_body_edit_controller.svelte.test.ts`、`stories/saved-outline-screen.stories.ts`、
+  `tests/v3_ui_boundary_test.ts`。main反映は未確認（v3ブランチで管理）。
