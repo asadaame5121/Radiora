@@ -1,5 +1,5 @@
 import { SvelteSet } from "svelte/reactivity";
-import { savedOutlineRows } from "./saved_outline_projection.ts";
+import { ancestorIds, savedOutlineRows } from "./saved_outline_projection.ts";
 import type { SavedBody } from "./block_body_draft.ts";
 import type { SavedWorkspaceDto } from "./saved_workspace_dto.ts";
 import type { SavedWorkspacePort } from "./saved_workspace_port.ts";
@@ -10,6 +10,8 @@ import { asWorkspaceCommandError, type WorkspaceCommandError } from "./workspace
  *
  * - workspace: a rendering snapshot of the durable read model; the backend is its source of truth.
  * - selection and collapsed rows: screen state for this session only (saving folds is #408).
+ * - temporarily expanded rows: opened by `reveal` to show a row inside them. They stay in the
+ *   collapsed rows, so that a move never changes the user's own folds; `toggle` ends it.
  * - Only the latest request publishes, an older generation never replaces a newer one, and
  *   nothing is published after `dispose`. A failed read keeps the last snapshot on screen.
  */
@@ -19,8 +21,9 @@ export class SavedOutlineController {
 	#loading = $state(false);
 	#selectedId = $state<string | null>(null);
 	readonly #collapsedIds = new SvelteSet<string>();
+	readonly #temporarilyExpandedIds = new SvelteSet<string>();
 	readonly #rows = $derived.by(() =>
-		this.#workspace ? savedOutlineRows(this.#workspace, this.#collapsedIds) : [],
+		this.#workspace ? savedOutlineRows(this.#workspace, (id) => this.#isCollapsed(id)) : [],
 	);
 	/** Blocks that own their body; reference items are not editable. */
 	readonly #bodies = $derived.by(() => {
@@ -28,6 +31,17 @@ export class SavedOutlineController {
 		return new Map(
 			blocks.flatMap((block): [string, SavedBody][] =>
 				block.kind === "block" ? [[block.id, block]] : [],
+			),
+		);
+	});
+	/** The Block shown by each reference item whose target is live. */
+	readonly #liveTargets = $derived.by(() => {
+		const blocks = this.#workspace?.topics.flatMap((topic) => topic.blocks) ?? [];
+		return new Map(
+			blocks.flatMap((block): [string, string][] =>
+				block.kind === "reference" && block.target.state === "live"
+					? [[block.id, block.target.id]]
+					: [],
 			),
 		);
 	});
@@ -72,6 +86,11 @@ export class SavedOutlineController {
 		return this.#bodies.get(id) ?? null;
 	}
 
+	/** The Block whose body a reference item shows; `null` unless that target is live. */
+	liveTargetId(id: string): string | null {
+		return this.#liveTargets.get(id) ?? null;
+	}
+
 	/** Reads the durable workspace again. Records failures in `error` and never rejects. */
 	async load(): Promise<void> {
 		const request = ++this.#request;
@@ -93,7 +112,22 @@ export class SavedOutlineController {
 		this.#selectedId = id;
 	}
 
+	/**
+	 * Selects a row and makes it visible, expanding its collapsed ancestors temporarily. `false`,
+	 * without any change, when the outline does not have it.
+	 */
+	reveal(id: string): boolean {
+		const ancestors = this.#workspace && ancestorIds(this.#workspace, id);
+		if (!ancestors) return false;
+		for (const ancestor of ancestors)
+			if (this.#collapsedIds.has(ancestor)) this.#temporarilyExpandedIds.add(ancestor);
+		this.#selectedId = id;
+		return true;
+	}
+
+	/** A temporarily expanded row goes back to being collapsed. */
 	toggle(id: string): void {
+		if (this.#temporarilyExpandedIds.delete(id)) return;
 		if (!this.#collapsedIds.delete(id)) this.#collapsedIds.add(id);
 	}
 
@@ -103,11 +137,16 @@ export class SavedOutlineController {
 		this.#loading = false;
 	}
 
+	#isCollapsed(id: string): boolean {
+		return this.#collapsedIds.has(id) && !this.#temporarilyExpandedIds.has(id);
+	}
+
 	#publish(workspace: SavedWorkspaceDto): void {
 		if (this.#workspace && workspace.generation < this.#workspace.generation) return;
 		this.#workspace = workspace;
 		const ids = new Set(workspace.topics.flatMap((topic) => topic.blocks.map(({ id }) => id)));
 		if (this.#selectedId && !ids.has(this.#selectedId)) this.#selectedId = null;
-		for (const id of [...this.#collapsedIds]) if (!ids.has(id)) this.#collapsedIds.delete(id);
+		for (const rows of [this.#collapsedIds, this.#temporarilyExpandedIds])
+			for (const id of [...rows]) if (!ids.has(id)) rows.delete(id);
 	}
 }

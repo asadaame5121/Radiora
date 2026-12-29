@@ -69,6 +69,16 @@ export const Saved: Story = {
 		const editable = rows.map((row) => row.querySelector("textarea") !== null);
 		await expect(editable).toEqual([true, true, false, false, false]);
 		await expect(canvas.queryByRole("button", { name: /追加|作る/ })).toBeNull();
+		const movable = rows.map((row) => within(row).queryByRole("button", { name: "代表へ移動" }));
+		await expect(movable.map((button) => button !== null)).toEqual([
+			false,
+			false,
+			true,
+			false,
+			false,
+		]);
+		await userEvent.click(within(rows[3]).getByRole("button", { name: /を選択$/ }));
+		await expect(canvas.queryByRole("status")).toBeNull();
 		await userEvent.click(within(rows[0]).getByRole("button", { name: /折りたたむ$/ }));
 		await expect(canvas.getAllByRole("treeitem")).toHaveLength(1);
 	},
@@ -205,5 +215,135 @@ export const FailureAndRetry: Story = {
 		await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull());
 		await waitFor(() => expect(failingBackend.bodyOf(2)).toBe("停止中の入力"));
 		await expect(failingBackend.bodyOf(1)).toBe("保存できない本文");
+	},
+};
+
+/** Topics whose references point across Topics, into a fold, to an ancestor and far down. */
+function referenceBackend(body20 = "本文が空になる代表") {
+	const FAR_ROWS = 60;
+	const FIRST_FILLER = 100;
+	const bodies: Record<number, string> = {
+		1: "代表のあるTopic",
+		2: "折りたたむ親",
+		3: "代表の本文",
+		10: "参照するTopic",
+		20: body20,
+		99: "遠くの代表",
+	};
+	const fillers = Array.from({ length: FAR_ROWS }, (_, index) => FIRST_FILLER + index);
+	for (const n of fillers) bodies[n] = `行${n}`;
+	const backend = new FakeWorkspaceBackend(bodies);
+	backend.outline = [
+		[
+			{ n: 10 },
+			...[3, 3, 10, 99, 20].map((target, index) => ({
+				n: 11 + index,
+				under: 10,
+				depth: 1,
+				target,
+			})),
+		],
+		[{ n: 1 }, { n: 2, under: 1, depth: 1 }, { n: 3, under: 2, depth: 2 }],
+		...fillers.map((n) => [{ n }]),
+		[{ n: 99 }],
+		[{ n: 20 }],
+	];
+	return backend;
+}
+
+const rowOf = (canvasElement: HTMLElement, n: number) => {
+	const row = canvasElement.querySelector<HTMLElement>(`[data-outline-row-id="${uuid(n)}"]`);
+	if (!row) throw new Error(`No row ${n}`);
+	return within(row);
+};
+const moveFrom = (canvasElement: HTMLElement, n: number) =>
+	userEvent.click(rowOf(canvasElement, n).getByRole("button", { name: "代表へ移動" }));
+const expectEditing = (canvasElement: HTMLElement, n: number) =>
+	waitFor(async () => {
+		const editor = canvasElement.querySelector(`textarea[data-item-id="${uuid(n)}"]`);
+		await expect(editor).toHaveFocus();
+		await expect(editor?.closest("[role=treeitem]")).toHaveAttribute("aria-selected", "true");
+		const { top, bottom } = (editor as HTMLElement).getBoundingClientRect();
+		await expect(top).toBeGreaterThanOrEqual(0);
+		await expect(bottom).toBeLessThanOrEqual(window.innerHeight);
+	});
+
+const reflectedBackend = referenceBackend();
+
+/** From a reference item to the folded Block it shows; the saved body comes back to both items. */
+export const MoveToTargetAndEdit: Story = {
+	args: screenOn(reflectedBackend),
+	play: async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await canvas.findAllByRole("treeitem");
+		await userEvent.click(
+			rowOf(canvasElement, 2).getByRole("button", { name: "折りたたむ親を折りたたむ" }),
+		);
+		await expect(canvasElement.querySelector(`[data-outline-row-id="${uuid(3)}"]`)).toBeNull();
+		rowOf(canvasElement, 11).getByRole("button", { name: "代表へ移動" }).focus();
+		await userEvent.keyboard("{Enter}");
+		await expectEditing(canvasElement, 3);
+
+		const editor = canvasElement.querySelector<HTMLTextAreaElement>(
+			`textarea[data-item-id="${uuid(3)}"]`,
+		);
+		if (!editor) throw new Error("No editor of the target");
+		await type(editor, "直した本文");
+		await expect(rowOf(canvasElement, 11).getByText("代表の本文")).toBeVisible();
+		await userEvent.keyboard("{Control>}s{/Control}");
+		for (const n of [11, 12])
+			await waitFor(() => expect(rowOf(canvasElement, n).getByText("直した本文")).toBeVisible());
+
+		await userEvent.click(
+			rowOf(canvasElement, 2).getByRole("button", { name: "折りたたむ親を折りたたむ" }),
+		);
+		await expect(
+			rowOf(canvasElement, 2).getByRole("button", { name: "折りたたむ親を展開" }),
+		).toBeVisible();
+	},
+};
+
+/** Targets that are an ancestor or outside the rendered rows; the last of two moves wins. */
+export const MoveToAncestorAndFarTarget: Story = {
+	args: screenOn(referenceBackend()),
+	play: async ({ canvasElement }) => {
+		await within(canvasElement).findAllByRole("treeitem");
+		await moveFrom(canvasElement, 13);
+		await expectEditing(canvasElement, 10);
+		const far = rowOf(canvasElement, 14).getByRole("button", { name: "代表へ移動" });
+		const near = rowOf(canvasElement, 11).getByRole("button", { name: "代表へ移動" });
+		near.click();
+		far.click();
+		await expectEditing(canvasElement, 99);
+	},
+};
+
+const draftBackend = referenceBackend("");
+
+/** The state shown for a reference item is its target's; a failed save does not stop a move. */
+export const ReferenceSaveState: Story = {
+	args: screenOn(draftBackend),
+	play: async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await canvas.findAllByRole("treeitem");
+		await expect(rowOf(canvasElement, 15).getByText("無題")).toBeVisible();
+		await userEvent.click(rowOf(canvasElement, 11).getByRole("button", { name: /を選択$/ }));
+		await expect(canvas.getByRole("status")).toHaveTextContent(/^\s*参照先: 保存済み\s*$/);
+
+		draftBackend.failing = true;
+		await moveFrom(canvasElement, 11);
+		await expectEditing(canvasElement, 3);
+		const editor = canvasElement.querySelector<HTMLTextAreaElement>(
+			`textarea[data-item-id="${uuid(3)}"]`,
+		);
+		if (!editor) throw new Error("No editor of the target");
+		await type(editor, "保存できない本文");
+		await moveFrom(canvasElement, 13);
+		await expectEditing(canvasElement, 10);
+		await expect(await canvas.findByRole("alert")).toHaveTextContent("保存を停止しています");
+		await expect(editor).toHaveValue("保存できない本文");
+		await userEvent.click(rowOf(canvasElement, 11).getByRole("button", { name: /を選択$/ }));
+		await expect(canvas.getByRole("status")).toHaveTextContent("参照先: 未保存（保存を停止中）");
+		await expect(rowOf(canvasElement, 11).getByText("代表の本文")).toBeVisible();
 	},
 };

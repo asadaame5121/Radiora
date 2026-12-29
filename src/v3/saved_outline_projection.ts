@@ -20,14 +20,14 @@ function rowSource(block: BlockRowDto, collapsed: boolean): OutlineRowSource {
  */
 export function savedOutlineRows(
 	workspace: SavedWorkspaceDto,
-	collapsedIds: ReadonlySet<string>,
+	isCollapsed: (id: string) => boolean,
 ): VisibleRow<OutlineRowSource>[] {
 	const rows: VisibleRow<OutlineRowSource>[] = [];
 	for (const { blocks } of workspace.topics) {
 		let hiddenBelow = Number.POSITIVE_INFINITY;
 		blocks.forEach((block, index) => {
 			if (block.depth > hiddenBelow) return;
-			const collapsed = collapsedIds.has(block.id);
+			const collapsed = isCollapsed(block.id);
 			hiddenBelow = collapsed ? block.depth : Number.POSITIVE_INFINITY;
 			rows.push({
 				item: rowSource(block, collapsed),
@@ -38,6 +38,18 @@ export function savedOutlineRows(
 		});
 	}
 	return rows;
+}
+
+/** The Blocks above `id`, nearest first; `null` when the outline has no such Block. */
+export function ancestorIds(workspace: SavedWorkspaceDto, id: string): readonly string[] | null {
+	for (const { blocks } of workspace.topics) {
+		const parents = new Map(blocks.map((block) => [block.id, block.parentId]));
+		if (!parents.has(id)) continue;
+		const ancestors: string[] = [];
+		for (let next = parents.get(id); next; next = parents.get(next)) ancestors.push(next);
+		return ancestors;
+	}
+	return null;
 }
 
 /**

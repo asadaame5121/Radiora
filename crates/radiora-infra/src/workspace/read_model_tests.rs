@@ -3,8 +3,8 @@
 use super::fixture::{FixtureBuilder, bodies, representative};
 use super::*;
 use radiora_core::app::{
-    BlockContent, BlockView, CommandError, DocumentCommand, DocumentCoordinator, PlanError,
-    Request, TargetView,
+    BlockContent, BlockView, BodyView, CommandError, DocumentCommand, DocumentCoordinator,
+    PlanError, Request, TargetView,
 };
 
 fn temp_path() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -176,6 +176,52 @@ fn bodies_are_saved_only_for_the_blocks_the_read_model_shows_with_a_body() {
         );
     }
     assert_eq!(app.view().expect("view"), before);
+}
+
+/// Saving a representative through the product entry changes what its reference item shows,
+/// and nothing else about the item, also after reopening (#423).
+#[test]
+fn a_saved_body_shows_in_the_reference_item_and_keeps_its_children() {
+    let (_dir, path) = temp_path();
+    let ids = representative(&path).expect("fixture");
+    let mut app = DocumentCoordinator::new(WorkspaceStore::open(&path).expect("open"));
+    let before = app.view().expect("view");
+    let base = before
+        .blocks()
+        .find(|block| block.id == ids.combining)
+        .and_then(BlockView::own_body)
+        .map(|body| body.version.clone())
+        .expect("a body");
+    let saved = app
+        .execute(Request {
+            id: RequestId::new(Uuid::now_v7()),
+            command: DocumentCommand::UpdateBody {
+                id: ids.combining,
+                base,
+                body: "直した本文\r\n🌱".into(),
+            },
+        })
+        .expect("save");
+
+    let mut expected = before;
+    expected.version = saved.version;
+    let body = BodyView {
+        text: "直した本文\r\n🌱".into(),
+        version: saved.body,
+    };
+    for block in &mut expected.topics[0].blocks {
+        match &mut block.content {
+            BlockContent::Body(own) if block.id == ids.combining => *own = body.clone(),
+            BlockContent::Reference { resolved, .. } if block.id == ids.live_reference => {
+                *resolved = TargetView::Live(body.clone());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(app.view().expect("view"), expected);
+    drop(app);
+    let reopened = WorkspaceStore::open(&path).expect("reopen");
+    assert_eq!(reopened.committed_view().expect("view"), expected);
 }
 
 #[test]

@@ -81,6 +81,8 @@ export type OutlineRowHandlers<T extends OutlineRowSource = OutlineItem> = {
 	deselectFromBlank: (event: MouseEvent) => void;
 	toggle: (row: VisibleRow<T>) => void;
 	selectOccurrence: (id: string) => void;
+	/** Moves from a v3 reference item to the Block that owns the body. */
+	readonly openReferenceTarget?: (id: string) => void;
 	readonly editing?: OutlineRowEditingHandlers<T>;
 	readonly drag?: OutlineRowDragHandlers<T>;
 	readonly hoist?: OutlineRowHoistHandlers;

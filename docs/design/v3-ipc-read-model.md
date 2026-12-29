@@ -177,17 +177,18 @@ JSONのfield名は camelCase。
 | `DraftIssueList.svelte`                                           | 競合・保存拒否のdraftと操作を示すView                                                                                  |
 | `SavedOutlineScreen.svelte`                                       | 両Controllerの状態を既存`OutlineView`へ渡すView。参照項目の行だけは編集欄を出さない                                    |
 
-| state             | 正本・寿命                                              | writer              | 失効                                                                                 |
-| ----------------- | ------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------ |
-| 保存済みworkspace | 正本はbackend。画面は描画用snapshot                     | `load`              | 最新要求だけが公開し、古い`generation`では置き換えない。失敗時は前回のsnapshotを残す |
-| 選択・折りたたみ  | Controller（画面session）。保存しない（fold保存は#408） | `select` / `toggle` | 再読込で消えた行の分だけ外す                                                         |
-| loading・error    | Controller                                              | `load`              | 次の成功、`dispose`                                                                  |
+| state             | 正本・寿命                                              | writer                         | 失効                                                                                 |
+| ----------------- | ------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------ |
+| 保存済みworkspace | 正本はbackend。画面は描画用snapshot                     | `load`                         | 最新要求だけが公開し、古い`generation`では置き換えない。失敗時は前回のsnapshotを残す |
+| 選択・折りたたみ  | Controller（画面session）。保存しない（fold保存は#408） | `select` / `toggle` / `reveal` | 再読込で消えた行の分だけ外す。一時展開は[UI所有契約](ui-state-ownership.md)による    |
+| loading・error    | Controller                                              | `load`                         | 次の成功、`dispose`                                                                  |
 
 - adapterはbackendのerror
   kindをそのまま渡し、応答がschemaに合わなければ`invalid_response`、errorとして
   解釈できない拒否は`transport`とする。`busy`等の自動再試行はせず、「再読込」で読み直す。「再読込」はdraftの保存、`reopen_workspace`、読取りの順に行う。
 - 参照項目は代表の本文を表示し、`trashed`は「参照先はゴミ箱内」、`missing`は「参照先が見つかりません」と
-  区別する。代表への移動などの作り込みはfeat C。
+  区別する。`live`の参照項目には「代表へ移動」を置き、代表の行を選択して編集欄へ移る（#423）。
+  代表の本文が空なら「無題」と表示する。表示だけで、本文としては保存しない。
 - 起動は`mise run desktop:v3`。合成fixtureで見る場合は`mise run desktop:v3:fixture <dir>`で作り、
   `RADIORA_V3_DATA_DIR`に同じfolderを指定する。
 
@@ -213,6 +214,8 @@ JSONのfield名は camelCase。
   receipt・本文版・未耐久状態を持つ疑似backend（`fake_workspace_backend.ts`）に2つのControllerをつないで、
   競合・失敗・応答喪失・IME・保存の契機を確かめる。
   `stories/saved-outline-screen.stories.ts`（契約fileの表示、空、`busy`からの再読込、編集と保存、競合、失敗とretry）、
+  代表への移動は同storyで、本文の反映と参照先の状態変化は
+  `vitest/v3/reference_reflection.svelte.test.ts`で確かめる（#423）。
   `tests/v3_ui_boundary_test.ts`（`@tauri-apps`のimportはadapterだけ、v3からstorage・v2
   serviceを直接importしない）。
 
