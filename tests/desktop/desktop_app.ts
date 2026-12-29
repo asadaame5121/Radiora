@@ -1,12 +1,16 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type Browser, chromium, type Page, test as base, type TestInfo } from "@playwright/test";
+import { E2E_IDENTIFIER } from "../../scripts/v3_page_config.ts";
 
 const BUILD = resolve(import.meta.dirname, "../../target/e2e/debug");
+/** WebView profile of the test build. Only the tests use it, one app at a time. */
+const PROFILE = join(requiredEnv("LOCALAPPDATA"), E2E_IDENTIFIER);
+/** WebView2 writes the CDP port it chose to the first line of this file. */
+const PORT_FILE = join(PROFILE, "EBWebView", "DevToolsActivePort");
 const READY_TIMEOUT_MS = 60_000;
 const EXIT_TIMEOUT_MS = 15_000;
 const POLL_MS = 100;
@@ -16,12 +20,10 @@ export class DesktopApp {
 	private log = "";
 	private browser: Browser | null = null;
 	private readonly process: ChildProcess;
-	private readonly port: number;
 	private readonly name: string;
 
-	private constructor(process: ChildProcess, port: number, name: string) {
+	private constructor(process: ChildProcess, name: string) {
 		this.process = process;
-		this.port = port;
 		this.name = name;
 		for (const stream of [process.stdout, process.stderr]) {
 			stream?.on("data", (chunk: Buffer) => {
@@ -33,29 +35,19 @@ export class DesktopApp {
 		});
 	}
 
-	static async spawn(dataDir: string, profileDir: string, name: string): Promise<DesktopApp> {
-		const port = await freePort();
+	/** Starts a process with an empty WebView profile: only the workspace is carried over. */
+	static async spawn(dataDir: string, name: string): Promise<DesktopApp> {
+		await removeFolder(PROFILE);
 		const child = spawn(join(BUILD, "radiora-desktop.exe"), {
-			env: {
-				...process.env,
-				RADIORA_V3_DATA_DIR: dataDir,
-				WEBVIEW2_USER_DATA_FOLDER: profileDir,
-				WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-			},
+			env: { ...process.env, RADIORA_V3_DATA_DIR: dataDir },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
-		return new DesktopApp(child, port, name);
+		return new DesktopApp(child, name);
 	}
 
 	/** Waits for the page of the main window. */
 	async open(): Promise<Page> {
-		const deadline = Date.now() + READY_TIMEOUT_MS;
-		while (!(await this.debuggerAnswers())) {
-			if (this.exited) throw new Error(`The app exited during startup.\n${this.log}`);
-			if (Date.now() > deadline) throw new Error(`WebView2 did not answer.\n${this.log}`);
-			await new Promise((done) => setTimeout(done, POLL_MS));
-		}
-		this.browser = await chromium.connectOverCDP(`http://127.0.0.1:${this.port}`);
+		this.browser = await chromium.connectOverCDP(`http://127.0.0.1:${await this.cdpPort()}`);
 		const [context] = this.browser.contexts();
 		await context.tracing.start({ screenshots: true, snapshots: true });
 		const page = context.pages()[0] ?? (await context.waitForEvent("page"));
@@ -92,11 +84,14 @@ export class DesktopApp {
 		);
 	}
 
-	private async debuggerAnswers(): Promise<boolean> {
-		try {
-			return (await fetch(`http://127.0.0.1:${this.port}/json/version`)).ok;
-		} catch {
-			return false;
+	private async cdpPort(): Promise<string> {
+		const deadline = Date.now() + READY_TIMEOUT_MS;
+		while (true) {
+			const [port] = (await readIfPresent(PORT_FILE)).split("\n");
+			if (port) return port;
+			if (this.exited) throw new Error(`The app exited during startup.\n${this.log}`);
+			if (Date.now() > deadline) throw new Error(`WebView2 opened no CDP port.\n${this.log}`);
+			await new Promise((done) => setTimeout(done, POLL_MS));
 		}
 	}
 
@@ -124,18 +119,16 @@ export class DesktopWorkspace {
 		return workspace;
 	}
 
-	/** Starts a new process with an empty WebView profile: only the workspace is carried over. */
 	async start(): Promise<DesktopApp> {
 		const name = `app-${this.apps.length + 1}`;
-		const app = await DesktopApp.spawn(this.dataDir, join(this.root, `webview-${name}`), name);
+		const app = await DesktopApp.spawn(this.dataDir, name);
 		this.apps.push(app);
 		return app;
 	}
 
 	async dispose(testInfo: TestInfo): Promise<void> {
 		for (const app of this.apps) await app.dispose(testInfo);
-		// WebView2 helper processes release the profile shortly after the app has ended.
-		await rm(this.root, { recursive: true, force: true, maxRetries: 20, retryDelay: POLL_MS });
+		await removeFolder(this.root);
 	}
 
 	private get dataDir(): string {
@@ -152,12 +145,29 @@ export const test = base.extend<{ workspace: DesktopWorkspace }>({
 	},
 });
 
-async function freePort(): Promise<number> {
-	const server = createServer().listen(0, "127.0.0.1");
-	await once(server, "listening");
-	const address = server.address();
-	server.close();
-	await once(server, "close");
-	if (address === null || typeof address === "string") throw new Error("No TCP port was assigned.");
-	return address.port;
+async function readIfPresent(path: string): Promise<string> {
+	try {
+		return await readFile(path, "utf8");
+	} catch (error) {
+		// WebView2 creates the file during startup and may still hold it open.
+		if (
+			error instanceof Error &&
+			"code" in error &&
+			["ENOENT", "EBUSY"].includes(`${error.code}`)
+		) {
+			return "";
+		}
+		throw error;
+	}
+}
+
+/** WebView2 helper processes release the profile shortly after the app has ended. */
+async function removeFolder(path: string): Promise<void> {
+	await rm(path, { recursive: true, force: true, maxRetries: 20, retryDelay: POLL_MS });
+}
+
+function requiredEnv(name: string): string {
+	const value = process.env[name];
+	if (!value) throw new Error(`${name} is not set.`);
+	return value;
 }

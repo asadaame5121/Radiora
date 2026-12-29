@@ -6,10 +6,28 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { build } from "vite";
-import { V3_PAGE_CONFIG } from "./v3_page_config.ts";
+import { E2E_IDENTIFIER, V3_PAGE_CONFIG } from "./v3_page_config.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const TARGET_DIR = "target/e2e";
+/**
+ * Part of the build, because an elevated process (GitHub's Windows runner) ignores the WEBVIEW2_*
+ * environment variables: https://github.com/MicrosoftEdge/WebView2Feedback/issues/5640. Port 0
+ * lets WebView2 choose a free port. The first argument is the default that wry drops otherwise.
+ */
+const BROWSER_ARGS =
+	"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=0";
+const TAURI_CONFIG = JSON.stringify({
+	// Its own identifier gives the tests a WebView profile apart from the user's app.
+	identifier: E2E_IDENTIFIER,
+	build: { frontendDist: "../../dist-v3" },
+	app: {
+		windows: V3_PAGE_CONFIG.app.windows.map((window) => ({
+			...window,
+			additionalBrowserArgs: BROWSER_ARGS,
+		})),
+	},
+});
 
 if (process.platform !== "win32") {
 	throw new Error("The desktop end-to-end tests drive WebView2 and run on Windows only.");
@@ -39,10 +57,9 @@ cargo(
 );
 
 function cargo(command: string, ...args: string[]): void {
-	const config = { ...V3_PAGE_CONFIG, build: { frontendDist: "../../dist-v3" } };
 	const { status, error } = spawnSync("cargo", [command, "--target-dir", TARGET_DIR, ...args], {
 		cwd: ROOT,
-		env: { ...process.env, TAURI_CONFIG: JSON.stringify(config) },
+		env: { ...process.env, TAURI_CONFIG },
 		stdio: "inherit",
 	});
 	if (status !== 0) throw new Error(`cargo ${command} failed (exit ${status}).`, { cause: error });

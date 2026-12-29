@@ -17,3 +17,6 @@ export const V3_PAGE_CONFIG = {
 		],
 	},
 };
+
+/** App identifier of the end-to-end test build; it names the folder of its WebView profile. */
+export const E2E_IDENTIFIER = "dev.radiora.v3.e2e";

@@ -119,7 +119,10 @@ DB改変で画面操作を省略しない。セットアップだけfixture投�
 `tests/desktop`を実行する。CIでは`desktop-e2e` jobが同じtaskを実行する。
 
 - testごとに一時フォルダーへ合成fixtureを書き、`RADIORA_V3_DATA_DIR`で渡す。利用者のデータは開かない。
-- 起動ごとにWebViewのprofileを新しくする。再起動後に見える内容は、保存済みworkspaceからだけ復元される。
+- WebView2のCDPポートとテスト専用のidentifierは、テスト用buildの設定に含める。管理者権限のprocess
+  （GitHubのWindows
+  runner）では、`WEBVIEW2_*`環境変数が[無視される](https://github.com/MicrosoftEdge/WebView2Feedback/issues/5640)ため。
+- WebViewのprofileは`%LOCALAPPDATA%\dev.radiora.v3.e2e`に置き、起動ごとに作り直す。利用者のアプリとは別になる。再起動後に見える内容は、保存済みworkspaceからだけ復元される。
 - 終了はウィンドウへのWM_CLOSEで行い、正常終了を確かめてから次のprocessを起動する。
 - 失敗時は、アプリのlog、残っているprocessのscreenshotとtraceを`test-results/desktop`へ残す。
 
