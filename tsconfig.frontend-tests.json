@@ -5,5 +5,5 @@
 		"types": ["node"],
 		"noEmit": true
 	},
-	"include": ["vitest/frontend/**/*.ts"]
+	"include": ["vitest/frontend/**/*.ts", "tests/desktop/**/*.ts"]
 }
