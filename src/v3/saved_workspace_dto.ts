@@ -1,8 +1,9 @@
 import * as v from "valibot";
 
 /**
- * Runtime schemas of the `read_saved_workspace` DTOs. The contract is
- * `docs/design/v3-ipc-read-model.md`; the Rust side is `crates/radiora-desktop/src/dto.rs`.
+ * Runtime schemas of the `read_saved_workspace` DTOs and of the error every command answers with.
+ * The contract is `docs/design/v3-ipc-read-model.md`; the Rust side is `dto.rs` and
+ * `error_dto.rs` in `crates/radiora-desktop/src`.
  * IPC values are untrusted: unknown fields, oversized bodies and broken outlines are refused.
  */
 
@@ -11,11 +12,11 @@ export const MAX_BODY_BYTES = 1_048_576;
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-const LogicalIdSchema = v.pipe(v.string(), v.regex(UUID_V7));
+export const LogicalIdSchema = v.pipe(v.string(), v.regex(UUID_V7));
 const BodySchema = v.pipe(v.string(), v.maxBytes(MAX_BODY_BYTES));
 /** Opaque: compared for equality only. */
-const BodyVersionSchema = v.pipe(v.string(), v.nonEmpty());
-const CountSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+export const BodyVersionSchema = v.pipe(v.string(), v.nonEmpty());
+export const CountSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 
 const TargetSchema = v.variant("state", [
 	v.strictObject({
@@ -87,13 +88,20 @@ export const SavedWorkspaceSchema = v.strictObject({
 	),
 });
 
-export const ReadErrorSchema = v.strictObject({
+export const WorkspaceErrorSchema = v.strictObject({
 	kind: v.picklist([
 		"invalid_request",
 		"workspace_unavailable",
 		"busy",
 		"persist_pending",
+		"persist_failed",
+		"nothing_to_retry",
 		"recovery_required",
+		"body_conflict",
+		"block_not_found",
+		"block_in_trash",
+		"reference_item",
+		"request_reused",
 		"body_too_large",
 		"storage",
 	]),
@@ -102,4 +110,4 @@ export const ReadErrorSchema = v.strictObject({
 });
 
 export type SavedWorkspaceDto = v.InferOutput<typeof SavedWorkspaceSchema>;
-export type ReadErrorDto = v.InferOutput<typeof ReadErrorSchema>;
+export type WorkspaceErrorDto = v.InferOutput<typeof WorkspaceErrorSchema>;

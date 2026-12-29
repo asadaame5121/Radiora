@@ -1,3 +1,4 @@
+use super::view::BodyVersion;
 use crate::model::BlockId;
 use std::fmt;
 use uuid::Uuid;
@@ -28,8 +29,13 @@ impl fmt::Display for RequestId {
 pub enum DocumentCommand {
     /// Append an empty Topic root with an ID issued by the caller.
     CreateDocument { id: BlockId },
-    /// Replace the body of a Block that owns one.
-    UpdateBody { id: BlockId, body: String },
+    /// Replace the body of a Block that owns one. `base` is the body version the new text was
+    /// written against; any other current version is a conflict (#381).
+    UpdateBody {
+        id: BlockId,
+        base: BodyVersion,
+        body: String,
+    },
 }
 
 impl DocumentCommand {
@@ -41,11 +47,11 @@ impl DocumentCommand {
     }
 }
 
-/// One mutation request: identity, the durable version the caller based it on, and the command.
+/// One mutation request: its identity and the command, which carries its own preconditions.
+/// The workspace-wide version is never one of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub id: RequestId,
-    pub base: u64,
     pub command: DocumentCommand,
 }
 
@@ -53,13 +59,12 @@ impl Request {
     /// Canonical encoding of everything the request asks for. Two requests with the same ID
     /// are the same request only when their fingerprints are equal.
     pub fn fingerprint(&self) -> Fingerprint {
-        let base = self.base.to_string();
         match &self.command {
             DocumentCommand::CreateDocument { id } => {
-                Fingerprint::of(&["create_document", &base, &id.to_string()])
+                Fingerprint::of(&["create_document", &id.to_string()])
             }
-            DocumentCommand::UpdateBody { id, body } => {
-                Fingerprint::of(&["update_body", &base, &id.to_string(), body])
+            DocumentCommand::UpdateBody { id, base, body } => {
+                Fingerprint::of(&["update_body", &id.to_string(), base.as_str(), body])
             }
         }
     }

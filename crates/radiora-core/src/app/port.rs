@@ -5,26 +5,40 @@
 
 use super::command::{Fingerprint, RequestId};
 use super::planner::DocumentChange;
-use super::view::WorkspaceView;
+use super::view::{BodyVersion, WorkspaceView};
 use crate::model::BlockId;
 use std::error::Error;
 use std::fmt;
 
 /// Read state of one logical ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockPresence {
-    /// A live Block; `owns_body` is false for a reference item.
-    Live { owns_body: bool },
+    /// A live Block that owns its body, with the current version of that body.
+    Body(BodyVersion),
+    /// A live reference item.
+    Reference,
+    /// In the trash, by its own mark or an ancestor's.
+    Trashed,
     /// Known only in a deleted state. The ID stays taken.
     Retired,
 }
 
+/// What a request made durable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Durable {
+    /// The durable version after the request (unchanged when it was a no-op).
+    pub version: u64,
+    /// The version of the target Block's body right after the request.
+    pub body: BodyVersion,
+}
+
 /// The durable record of an earlier request with the same ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receipt {
     /// Whether the recorded request had the same fingerprint.
     pub matches: bool,
-    pub version: u64,
+    /// The result recorded with the request; later edits do not change it.
+    pub durable: Durable,
 }
 
 /// A storage failure, carried with its cause. Its text never contains document content.
@@ -78,13 +92,12 @@ pub trait DocumentStore {
     fn presence(&self, id: BlockId) -> Result<Option<BlockPresence>, StoreFailure>;
 
     /// Applies the planned change and makes it durable together with the request receipt.
-    /// Returns the new durable version (unchanged when the change was a no-op).
     fn apply(
         &mut self,
         request: RequestId,
         fingerprint: &Fingerprint,
         change: &DocumentChange,
-    ) -> Result<u64, ApplyFailure>;
+    ) -> Result<Durable, ApplyFailure>;
 
     /// Makes the pending change (left by `ApplyFailure::NotDurable`) durable with its receipt.
     /// Never reapplies the change.
@@ -92,7 +105,7 @@ pub trait DocumentStore {
         &mut self,
         request: RequestId,
         fingerprint: &Fingerprint,
-    ) -> Result<u64, StoreFailure>;
+    ) -> Result<Durable, StoreFailure>;
 
     /// Marks the pending change durable at `version`, after its receipt proved that an
     /// earlier attempt committed although its result was lost.

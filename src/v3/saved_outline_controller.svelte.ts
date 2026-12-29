@@ -1,7 +1,9 @@
 import { SvelteSet } from "svelte/reactivity";
 import { savedOutlineRows } from "./saved_outline_projection.ts";
+import type { SavedBody } from "./block_body_draft.ts";
 import type { SavedWorkspaceDto } from "./saved_workspace_dto.ts";
-import { type SavedWorkspacePort, SavedWorkspaceReadError } from "./saved_workspace_port.ts";
+import type { SavedWorkspacePort } from "./saved_workspace_port.ts";
+import { asWorkspaceCommandError, type WorkspaceCommandError } from "./workspace_command_error.ts";
 
 /**
  * State owner of the v3 saved outline (`docs/design/v3-ipc-read-model.md`, 画面側の状態).
@@ -13,13 +15,22 @@ import { type SavedWorkspacePort, SavedWorkspaceReadError } from "./saved_worksp
  */
 export class SavedOutlineController {
 	#workspace = $state.raw<SavedWorkspaceDto | null>(null);
-	#error = $state.raw<SavedWorkspaceReadError | null>(null);
+	#error = $state.raw<WorkspaceCommandError | null>(null);
 	#loading = $state(false);
 	#selectedId = $state<string | null>(null);
 	readonly #collapsedIds = new SvelteSet<string>();
 	readonly #rows = $derived.by(() =>
 		this.#workspace ? savedOutlineRows(this.#workspace, this.#collapsedIds) : [],
 	);
+	/** Blocks that own their body; reference items are not editable. */
+	readonly #bodies = $derived.by(() => {
+		const blocks = this.#workspace?.topics.flatMap((topic) => topic.blocks) ?? [];
+		return new Map(
+			blocks.flatMap((block): [string, SavedBody][] =>
+				block.kind === "block" ? [[block.id, block]] : [],
+			),
+		);
+	});
 	readonly #port: SavedWorkspacePort;
 	#request = 0;
 
@@ -43,12 +54,22 @@ export class SavedOutlineController {
 		return this.#loading;
 	}
 
-	get error(): SavedWorkspaceReadError | null {
+	get error(): WorkspaceCommandError | null {
 		return this.#error;
 	}
 
 	get selectedId(): string | null {
 		return this.#selectedId;
+	}
+
+	/** Generation of the shown read model; 0 before the first one. */
+	get generation(): number {
+		return this.#workspace?.generation ?? 0;
+	}
+
+	/** The saved body a Block owns, exactly as stored; `null` for reference items. */
+	savedBody(id: string): SavedBody | null {
+		return this.#bodies.get(id) ?? null;
 	}
 
 	/** Reads the durable workspace again. Records failures in `error` and never rejects. */
@@ -62,7 +83,7 @@ export class SavedOutlineController {
 			this.#error = null;
 		} catch (cause) {
 			if (request !== this.#request) return;
-			this.#error = asReadError(cause);
+			this.#error = asWorkspaceCommandError(cause);
 		} finally {
 			if (request === this.#request) this.#loading = false;
 		}
@@ -89,10 +110,4 @@ export class SavedOutlineController {
 		if (this.#selectedId && !ids.has(this.#selectedId)) this.#selectedId = null;
 		for (const id of [...this.#collapsedIds]) if (!ids.has(id)) this.#collapsedIds.delete(id);
 	}
-}
-
-function asReadError(cause: unknown): SavedWorkspaceReadError {
-	return cause instanceof SavedWorkspaceReadError
-		? cause
-		: new SavedWorkspaceReadError("transport", "保存済みのメモを読み込めませんでした。", { cause });
 }

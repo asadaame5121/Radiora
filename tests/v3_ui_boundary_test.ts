@@ -2,7 +2,7 @@ import { assert, assertEquals } from "jsr:@std/assert@1";
 
 /** Guards the v3 frontend boundary: one IPC adapter, and no storage or v2 backend imports. */
 const SRC = new URL("../src/", import.meta.url);
-const ADAPTER = "v3/tauri_saved_workspace_adapter.ts";
+const ADAPTER = "v3/tauri_workspace_adapter.ts";
 const SPECIFIER = /(?:from\s+|import\s*\(?\s*)["']([^"']+)["']/g;
 
 async function sources(dir: string): Promise<string[]> {

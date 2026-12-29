@@ -1,13 +1,14 @@
 //! Document adapter: the single workspace LoroDoc (the source of truth) and its SQLite
 //! durability, implementing core's `DocumentStore` port (stage B body slice, #383/#385).
 //!
-//! The request/version protocol, the save phase and the domain checks live in
+//! The request protocol, the save phase and the domain checks live in
 //! `radiora_core::app::DocumentCoordinator`. This adapter keeps one cooperative contract:
 //! apply a planned change, export it and make it durable together with its receipt.
 //! - success means the update and its receipt are durable (WAL, `synchronous=FULL`);
 //! - when persistence fails the change stays applied and pending; only persistence is
 //!   retried, never the Loro operation; the committed view refuses while pending;
-//! - receipts store a SHA-256 digest of the request fingerprint.
+//! - receipts store a SHA-256 digest of the request fingerprint and the body version the
+//!   request produced.
 //!
 //! The committed view is the saved read model (`read_model`), with per-Block body versions
 //! derived from the history (`body_version`).
@@ -29,10 +30,10 @@ mod tests;
 pub use error::{Result, WorkspaceError};
 
 use body_version::BodyVersions;
-use loro::{CommitOptions, ExportMode, LoroDoc, VersionVector};
+use loro::{CommitOptions, ContainerTrait, ExportMode, LoroDoc, VersionVector};
 use radiora_core::app::{
-    ApplyFailure, BlockPresence, DocumentChange, DocumentStore, Fingerprint, Receipt, RequestId,
-    StoreFailure, WorkspaceView,
+    ApplyFailure, BlockPresence, BodyVersion, DocumentChange, DocumentStore, Durable, Fingerprint,
+    Receipt, RequestId, StoreFailure, WorkspaceView,
 };
 use radiora_core::model::{BlockId, IdError};
 use sha2::{Digest, Sha256};
@@ -43,11 +44,12 @@ use uuid::Uuid;
 /// Commit origin of the body-slice changes; the shared UndoManager is not wired yet.
 const COMMIT_ORIGIN: &str = "user:body-slice";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum State {
     Clean,
-    /// A change is applied in memory; the update after `saved` is not durable yet.
-    Pending,
+    /// A change is applied in memory; the update after `saved` is not durable yet. Holds the
+    /// body version the change gave its target Block, for the receipt.
+    Pending(BodyVersion),
     /// A Loro operation failed part-way; only reopening restores a known state.
     Broken,
 }
@@ -60,7 +62,7 @@ pub struct WorkspaceStore {
     saved: VersionVector,
     version: u64,
     state: State,
-    /// Indexed through `saved`; refreshed whenever a change becomes durable.
+    /// Indexed through the applied changes; read only while `Clean`, or for the receipt.
     versions: BodyVersions,
 }
 
@@ -111,7 +113,7 @@ impl WorkspaceStore {
         let not_applied =
             |error: WorkspaceError| ApplyFailure::NotApplied(StoreFailure::new(error));
         let tree = schema::tree(&self.doc);
-        let result = match change {
+        let text = match change {
             DocumentChange::CreateDocument { id } => {
                 if schema::find(&tree, *id, true)
                     .map_err(not_applied)?
@@ -128,21 +130,29 @@ impl WorkspaceStore {
                     .ok_or_else(|| not_applied(WorkspaceError::UnknownBlock(*id)))?;
                 let text = schema::body(&tree, node).map_err(not_applied)?;
                 self.state = State::Broken;
-                text.update(body, Default::default()).map_err(Into::into)
+                text.update(body, Default::default())
+                    .map(|()| text)
+                    .map_err(Into::into)
             }
-        };
-        if let Err(error) = result {
-            tracing::error!(%error, "a document change failed part-way; reopen the workspace");
-            return Err(ApplyFailure::Partial(StoreFailure::new(error)));
         }
+        .map_err(|error: WorkspaceError| {
+            tracing::error!(%error, "a document change failed part-way; reopen the workspace");
+            ApplyFailure::Partial(StoreFailure::new(error))
+        })?;
         self.doc
             .commit_with(CommitOptions::new().origin(COMMIT_ORIGIN));
-        self.state = State::Pending;
+        self.versions.refresh(&self.doc);
+        self.state = State::Pending(self.versions.token(&text.id()));
         Ok(())
     }
 
     /// Writes the pending update (if the change altered the document) with its receipt.
-    fn persist(&mut self, request: RequestId, fingerprint: &Fingerprint) -> Result<u64> {
+    fn persist(&mut self, request: RequestId, fingerprint: &Fingerprint) -> Result<Durable> {
+        let body = match &self.state {
+            State::Pending(body) => body.clone(),
+            State::Clean => return Err(WorkspaceError::NothingPending),
+            State::Broken => return Err(WorkspaceError::Broken),
+        };
         let current = self.doc.oplog_vv();
         let update = if current == self.saved {
             None
@@ -151,28 +161,47 @@ impl WorkspaceStore {
         };
         let version = self
             .store
-            .append(update.as_deref(), request.as_uuid(), &digest(fingerprint), self.version)
+            .append(
+                update.as_deref(),
+                request.as_uuid(),
+                &digest(fingerprint),
+                body.as_str(),
+                self.version,
+            )
             .inspect_err(|error| {
                 tracing::warn!(%request, durable_version = self.version, %error, "persisting an applied change failed; it stays pending");
             })?;
         self.settle(current, version);
-        Ok(version)
+        Ok(Durable { version, body })
     }
 
     fn settle(&mut self, current: VersionVector, version: u64) {
         self.saved = current;
         self.version = version;
         self.state = State::Clean;
-        self.versions.refresh(&self.doc);
     }
 
-    fn require(&self, expected: State) -> Result<()> {
-        match (self.state, expected) {
-            (actual, expected) if actual == expected => Ok(()),
-            (State::Broken, _) => Err(WorkspaceError::Broken),
-            (State::Pending, _) => Err(WorkspaceError::PendingChange),
-            (State::Clean, _) => Err(WorkspaceError::NothingPending),
+    fn require_clean(&self) -> Result<()> {
+        match self.state {
+            State::Clean => Ok(()),
+            State::Pending(_) => Err(WorkspaceError::PendingChange),
+            State::Broken => Err(WorkspaceError::Broken),
         }
+    }
+
+    fn presence_of(&self, id: BlockId) -> Result<Option<BlockPresence>> {
+        let tree = schema::tree(&self.doc);
+        let Some(node) = schema::find(&tree, id, false)? else {
+            return Ok(schema::find(&tree, id, true)?.map(|_| BlockPresence::Retired));
+        };
+        if schema::is_in_trash(&tree, node)? {
+            return Ok(Some(BlockPresence::Trashed));
+        }
+        if !schema::owns_body(&tree, node)? {
+            return Ok(Some(BlockPresence::Reference));
+        }
+        let text = schema::body(&tree, node)?;
+        Ok(Some(BlockPresence::Body(self.versions.token(&text.id()))))
     }
 }
 
@@ -192,18 +221,15 @@ impl DocumentStore for WorkspaceStore {
             .map_err(StoreFailure::new)?;
         Ok(applied.map(|applied| Receipt {
             matches: applied.digest == digest(fingerprint),
-            version: applied.version,
+            durable: Durable {
+                version: applied.version,
+                body: BodyVersion::new(applied.body_version),
+            },
         }))
     }
 
     fn presence(&self, id: BlockId) -> std::result::Result<Option<BlockPresence>, StoreFailure> {
-        let tree = schema::tree(&self.doc);
-        if let Some(node) = schema::find(&tree, id, false).map_err(StoreFailure::new)? {
-            let owns_body = schema::owns_body(&tree, node).map_err(StoreFailure::new)?;
-            return Ok(Some(BlockPresence::Live { owns_body }));
-        }
-        let retired = schema::find(&tree, id, true).map_err(StoreFailure::new)?;
-        Ok(retired.map(|_| BlockPresence::Retired))
+        self.presence_of(id).map_err(StoreFailure::new)
     }
 
     fn apply(
@@ -211,8 +237,8 @@ impl DocumentStore for WorkspaceStore {
         request: RequestId,
         fingerprint: &Fingerprint,
         change: &DocumentChange,
-    ) -> std::result::Result<u64, ApplyFailure> {
-        self.require(State::Clean)
+    ) -> std::result::Result<Durable, ApplyFailure> {
+        self.require_clean()
             .map_err(|error| ApplyFailure::NotApplied(StoreFailure::new(error)))?;
         self.apply_change(change)?;
         self.persist(request, fingerprint)
@@ -223,14 +249,15 @@ impl DocumentStore for WorkspaceStore {
         &mut self,
         request: RequestId,
         fingerprint: &Fingerprint,
-    ) -> std::result::Result<u64, StoreFailure> {
-        self.require(State::Pending).map_err(StoreFailure::new)?;
+    ) -> std::result::Result<Durable, StoreFailure> {
         self.persist(request, fingerprint)
             .map_err(StoreFailure::new)
     }
 
     fn acknowledge_durable(&mut self, version: u64) -> std::result::Result<(), StoreFailure> {
-        self.require(State::Pending).map_err(StoreFailure::new)?;
+        if !matches!(self.state, State::Pending(_)) {
+            return Err(StoreFailure::new(WorkspaceError::NothingPending));
+        }
         tracing::info!(version, "settled a pending change from its durable receipt");
         let current = self.doc.oplog_vv();
         self.settle(current, version);
@@ -238,7 +265,7 @@ impl DocumentStore for WorkspaceStore {
     }
 
     fn committed_view(&self) -> std::result::Result<WorkspaceView, StoreFailure> {
-        self.require(State::Clean).map_err(StoreFailure::new)?;
+        self.require_clean().map_err(StoreFailure::new)?;
         read_model::build(&self.doc, &self.versions, self.version).map_err(StoreFailure::new)
     }
 }

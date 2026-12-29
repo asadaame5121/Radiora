@@ -1,5 +1,6 @@
 import type { OutlineRowSource } from "../ui/outline_row_source.ts";
 import type { VisibleRow } from "../ui/outline_view_model.ts";
+import { toEditorText } from "./body_newlines.ts";
 import type { BlockRowDto, SavedWorkspaceDto } from "./saved_workspace_dto.ts";
 
 function rowSource(block: BlockRowDto, collapsed: boolean): OutlineRowSource {
@@ -37,4 +38,19 @@ export function savedOutlineRows(
 		});
 	}
 	return rows;
+}
+
+/**
+ * The rows as the editors show them: unsaved text where a Block has a draft, and LF line breaks.
+ * A reference item keeps showing the saved body of its target.
+ */
+export function editableOutlineRows(
+	rows: readonly VisibleRow<OutlineRowSource>[],
+	draftText: (id: string) => string | null,
+): VisibleRow<OutlineRowSource>[] {
+	return rows.map((row) => {
+		if (row.item.reference) return row;
+		const text = draftText(row.item.id) ?? toEditorText(row.item.text);
+		return text === row.item.text ? row : { ...row, item: { ...row.item, text } };
+	});
 }

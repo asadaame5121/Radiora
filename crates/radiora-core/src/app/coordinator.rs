@@ -1,17 +1,24 @@
 //! Application coordinator: the single writer of the workspace document. It owns the
-//! request/version protocol and the save phase, plans with pure rules, and drives the
+//! request protocol and the save phase, plans with pure rules, and drives the
 //! document port. Success is returned only after the change is durable.
 
 use super::command::{Fingerprint, Request, RequestId};
 use super::planner::{PlanError, plan};
-use super::port::{ApplyFailure, DocumentStore, StoreFailure};
-use super::view::WorkspaceView;
+use super::port::{ApplyFailure, DocumentStore, Durable, StoreFailure};
+use super::view::{BodyVersion, WorkspaceView};
+use crate::model::BlockId;
 
 /// Result of a mutation request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
+    pub request: RequestId,
+    /// The Block the request was about.
+    pub block: BlockId,
     /// The durable version after the request.
     pub version: u64,
+    /// The version of the Block's body right after the request. A replay returns the recorded
+    /// one, so that an edit made in between still shows up as a conflict.
+    pub body: BodyVersion,
     /// `true` when the request had already been made durable and this is its recorded result.
     pub replayed: bool,
 }
@@ -20,8 +27,6 @@ pub struct Saved {
 pub enum CommandError {
     #[error(transparent)]
     Plan(#[from] PlanError),
-    #[error("the workspace changed since version {base} (now {current})")]
-    StaleVersion { base: u64, current: u64 },
     #[error("request {0} was already used for a different operation")]
     RequestReused(RequestId),
     #[error("an applied change awaits persistence; retry it first")]
@@ -43,12 +48,28 @@ pub enum CommandError {
 enum Phase {
     Ready,
     /// Applied in memory, not durable yet.
-    Dirty {
-        request: RequestId,
-        fingerprint: Fingerprint,
-    },
+    Dirty(Pending),
     /// The document may hold part of a change; reopen to recover.
     RecoveryRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pending {
+    request: RequestId,
+    block: BlockId,
+    fingerprint: Fingerprint,
+}
+
+impl Pending {
+    fn saved(&self, durable: Durable, replayed: bool) -> Saved {
+        Saved {
+            request: self.request,
+            block: self.block,
+            version: durable.version,
+            body: durable.body,
+            replayed,
+        }
+    }
 }
 
 pub struct DocumentCoordinator<S> {
@@ -72,7 +93,12 @@ impl<S: DocumentStore> DocumentCoordinator<S> {
 
     /// `true` while an applied change awaits `retry`.
     pub fn is_dirty(&self) -> bool {
-        matches!(self.phase, Phase::Dirty { .. })
+        matches!(self.phase, Phase::Dirty(_))
+    }
+
+    /// `false` while a change awaits persistence or the workspace must be reopened.
+    pub fn is_ready(&self) -> bool {
+        self.phase == Phase::Ready
     }
 
     /// The committed read model; refused unless `Ready`, so unsaved values are never published.
@@ -81,62 +107,49 @@ impl<S: DocumentStore> DocumentCoordinator<S> {
         self.store.committed_view().map_err(CommandError::Store)
     }
 
+    /// Runs one request. A resent request is recognised before its preconditions are checked,
+    /// so resending a saved request is never reported as a conflict.
     pub fn execute(&mut self, request: Request) -> Result<Saved, CommandError> {
-        let fingerprint = request.fingerprint();
+        let current = Pending {
+            request: request.id,
+            block: request.command.target(),
+            fingerprint: request.fingerprint(),
+        };
         match &self.phase {
             Phase::Ready => {}
-            Phase::Dirty {
-                request: pending,
-                fingerprint: pending_fingerprint,
-            } if *pending == request.id => {
-                if *pending_fingerprint != fingerprint {
+            Phase::Dirty(pending) if pending.request == current.request => {
+                if *pending != current {
                     return Err(CommandError::RequestReused(request.id));
                 }
                 return self.retry();
             }
-            Phase::Dirty { .. } => return Err(CommandError::PersistPending),
+            Phase::Dirty(_) => return Err(CommandError::PersistPending),
             Phase::RecoveryRequired => return Err(CommandError::RecoveryRequired),
         }
         if let Some(receipt) = self
             .store
-            .receipt(request.id, &fingerprint)
+            .receipt(request.id, &current.fingerprint)
             .map_err(CommandError::Store)?
         {
             if !receipt.matches {
                 return Err(CommandError::RequestReused(request.id));
             }
-            return Ok(Saved {
-                version: receipt.version,
-                replayed: true,
-            });
-        }
-        let current = self.store.durable_version();
-        if request.base != current {
-            return Err(CommandError::StaleVersion {
-                base: request.base,
-                current,
-            });
+            return Ok(current.saved(receipt.durable, true));
         }
         let presence = self
             .store
-            .presence(request.command.target())
+            .presence(current.block)
             .map_err(CommandError::Store)?;
         let change = plan(&request.command, presence)?;
-        match self.store.apply(request.id, &fingerprint, &change) {
-            Ok(version) => Ok(Saved {
-                version,
-                replayed: false,
-            }),
+        match self.store.apply(request.id, &current.fingerprint, &change) {
+            Ok(durable) => Ok(current.saved(durable, false)),
             Err(ApplyFailure::NotApplied(failure)) => Err(CommandError::Store(failure)),
             Err(ApplyFailure::Partial(failure)) => {
                 self.phase = Phase::RecoveryRequired;
                 Err(CommandError::Store(failure))
             }
             Err(ApplyFailure::NotDurable(failure)) => {
-                self.phase = Phase::Dirty {
-                    request: request.id,
-                    fingerprint,
-                };
+                self.phase = Phase::Dirty(current);
                 Err(CommandError::Persist(failure))
             }
         }
@@ -145,39 +158,32 @@ impl<S: DocumentStore> DocumentCoordinator<S> {
     /// Persists the pending change, or settles it from its receipt when an earlier attempt
     /// committed although its result was lost. Never reapplies the change.
     pub fn retry(&mut self) -> Result<Saved, CommandError> {
-        let Phase::Dirty {
-            request,
-            fingerprint,
-        } = self.phase.clone()
-        else {
+        let Phase::Dirty(pending) = self.phase.clone() else {
             return Err(CommandError::NothingToRetry);
         };
         let receipt = self
             .store
-            .receipt(request, &fingerprint)
+            .receipt(pending.request, &pending.fingerprint)
             .map_err(CommandError::Persist)?;
         let saved = match receipt {
             Some(receipt) if receipt.matches => {
                 self.store
-                    .acknowledge_durable(receipt.version)
+                    .acknowledge_durable(receipt.durable.version)
                     .map_err(CommandError::Persist)?;
-                Saved {
-                    version: receipt.version,
-                    replayed: true,
-                }
+                pending.saved(receipt.durable, true)
             }
             // A receipt for another operation under the pending ID cannot be settled safely.
             Some(_) => {
                 self.phase = Phase::RecoveryRequired;
-                return Err(CommandError::RequestReused(request));
+                return Err(CommandError::RequestReused(pending.request));
             }
-            None => Saved {
-                version: self
+            None => {
+                let durable = self
                     .store
-                    .persist_pending(request, &fingerprint)
-                    .map_err(CommandError::Persist)?,
-                replayed: false,
-            },
+                    .persist_pending(pending.request, &pending.fingerprint)
+                    .map_err(CommandError::Persist)?;
+                pending.saved(durable, false)
+            }
         };
         self.phase = Phase::Ready;
         Ok(saved)
@@ -186,7 +192,7 @@ impl<S: DocumentStore> DocumentCoordinator<S> {
     fn ensure_ready(&self) -> Result<(), CommandError> {
         match self.phase {
             Phase::Ready => Ok(()),
-            Phase::Dirty { .. } => Err(CommandError::PersistPending),
+            Phase::Dirty(_) => Err(CommandError::PersistPending),
             Phase::RecoveryRequired => Err(CommandError::RecoveryRequired),
         }
     }

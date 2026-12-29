@@ -7,8 +7,8 @@
 use proptest::prelude::*;
 use radiora_core::app::{
     ApplyFailure, BlockContent, BlockPresence, BlockView, BodyVersion, BodyView, CommandError,
-    DocumentChange, DocumentCommand, DocumentCoordinator, DocumentStore, Fingerprint, PlanError,
-    Receipt, Request, RequestId, StoreFailure, TopicView, WorkspaceView, plan,
+    DocumentChange, DocumentCommand, DocumentCoordinator, DocumentStore, Durable, Fingerprint,
+    PlanError, Receipt, Request, RequestId, Saved, StoreFailure, TopicView, WorkspaceView, plan,
 };
 use radiora_core::model::BlockId;
 use std::cell::RefCell;
@@ -22,6 +22,10 @@ fn block(n: u8) -> BlockId {
         .expect("fixed UUIDv7")
 }
 
+fn version(token: &str) -> BodyVersion {
+    BodyVersion::new(token)
+}
+
 // ---- P: planner -------------------------------------------------------------------------
 
 #[test]
@@ -33,8 +37,9 @@ fn create_document_is_planned_only_for_an_unused_id() {
         Ok(DocumentChange::CreateDocument { id })
     );
     for taken in [
-        BlockPresence::Live { owns_body: true },
-        BlockPresence::Live { owns_body: false },
+        BlockPresence::Body(version("v")),
+        BlockPresence::Reference,
+        BlockPresence::Trashed,
         BlockPresence::Retired,
     ] {
         assert_eq!(
@@ -45,45 +50,60 @@ fn create_document_is_planned_only_for_an_unused_id() {
 }
 
 #[test]
-fn update_body_is_planned_only_for_a_live_block_that_owns_its_body() {
+fn update_body_is_planned_only_for_a_live_body_at_the_version_it_is_based_on() {
     let id = block(2);
     let command = DocumentCommand::UpdateBody {
         id,
+        base: version("v1"),
         body: "本文".into(),
     };
+    let planned = |presence| plan(&command, presence);
     assert_eq!(
-        plan(&command, Some(BlockPresence::Live { owns_body: true })),
+        planned(Some(BlockPresence::Body(version("v1")))),
         Ok(DocumentChange::SetBody {
             id,
             body: "本文".into()
         })
     );
-    assert_eq!(
-        plan(&command, Some(BlockPresence::Live { owns_body: false })),
-        Err(PlanError::NoBody(id))
-    );
-    assert_eq!(
-        plan(&command, Some(BlockPresence::Retired)),
-        Err(PlanError::UnknownBlock(id))
-    );
-    assert_eq!(plan(&command, None), Err(PlanError::UnknownBlock(id)));
+    for (presence, refused) in [
+        (
+            Some(BlockPresence::Body(version("v2"))),
+            PlanError::BodyConflict(id),
+        ),
+        (Some(BlockPresence::Reference), PlanError::NoBody(id)),
+        (Some(BlockPresence::Trashed), PlanError::Trashed(id)),
+        (Some(BlockPresence::Retired), PlanError::UnknownBlock(id)),
+        (None, PlanError::UnknownBlock(id)),
+    ] {
+        assert_eq!(planned(presence), Err(refused));
+    }
 }
 
 #[test]
 fn fingerprints_distinguish_every_field() {
-    let id = RequestId::new(Uuid::nil());
-    let request = |base, command| Request { id, base, command };
-    let body = |text: &str| DocumentCommand::UpdateBody {
-        id: block(1),
-        body: text.into(),
+    let fingerprint = |command| {
+        Request {
+            id: RequestId::new(Uuid::nil()),
+            command,
+        }
+        .fingerprint()
     };
-    let a = request(1, body("ab")).fingerprint();
-    assert_eq!(a, request(1, body("ab")).fingerprint());
-    assert_ne!(a, request(2, body("ab")).fingerprint());
-    assert_ne!(a, request(1, body("abc")).fingerprint());
+    let edit = |n: u8, base: &str, body: &str| {
+        fingerprint(DocumentCommand::UpdateBody {
+            id: block(n),
+            base: version(base),
+            body: body.into(),
+        })
+    };
+    let a = edit(1, "v1", "ab");
+    assert_eq!(a, edit(1, "v1", "ab"));
+    assert_ne!(a, edit(2, "v1", "ab"));
+    assert_ne!(a, edit(1, "v2", "ab"));
+    assert_ne!(a, edit(1, "v1", "abc"));
+    assert_ne!(a, edit(1, "v1a", "b"));
     assert_ne!(
         a,
-        request(1, DocumentCommand::CreateDocument { id: block(1) }).fingerprint()
+        fingerprint(DocumentCommand::CreateDocument { id: block(1) })
     );
 }
 
@@ -101,13 +121,22 @@ enum Fault {
     Partial,
 }
 
+/// A body with the number of its version. Numbers come from `Model::issued`, never twice.
+type Body = (String, u64);
+
+fn token(body: &Body) -> BodyVersion {
+    BodyVersion::new(format!("v{}", body.1))
+}
+
 #[derive(Debug, Default)]
 struct Model {
-    memory: BTreeMap<BlockId, String>,
-    durable: BTreeMap<BlockId, String>,
+    memory: BTreeMap<BlockId, Body>,
+    durable: BTreeMap<BlockId, Body>,
+    issued: u64,
     version: u64,
-    receipts: HashMap<RequestId, (Fingerprint, u64)>,
-    pending: bool,
+    receipts: HashMap<RequestId, (Fingerprint, Durable)>,
+    /// The Block of the applied change that is not acknowledged as durable yet.
+    pending: Option<BlockId>,
     broken: bool,
     /// Applications to the in-memory document since it was last opened.
     applied: HashMap<RequestId, u32>,
@@ -121,21 +150,34 @@ impl Model {
         self.fault.take().unwrap_or(Fault::None)
     }
 
-    fn commit(&mut self, request: RequestId, fingerprint: &Fingerprint) {
+    fn set_body(&mut self, id: BlockId, text: &str) {
+        if self.memory.get(&id).is_some_and(|body| body.0 == text) {
+            return;
+        }
+        self.issued += 1;
+        self.memory.insert(id, (text.into(), self.issued));
+    }
+
+    fn commit(&mut self, request: RequestId, fingerprint: &Fingerprint, block: BlockId) -> Durable {
         if self.memory != self.durable {
             self.durable = self.memory.clone();
             self.version += 1;
         }
+        let durable = Durable {
+            version: self.version,
+            body: token(&self.durable[&block]),
+        };
         self.receipts
-            .insert(request, (fingerprint.clone(), self.version));
+            .insert(request, (fingerprint.clone(), durable.clone()));
         *self.committed.entry(request).or_default() += 1;
+        durable
     }
 
     /// Reopening keeps only durable state, as the real adapter does. A change lost this way
     /// may be applied again by resending its request; that is not a double application.
     fn reopen(&mut self) {
         self.memory = self.durable.clone();
-        self.pending = false;
+        self.pending = None;
         self.broken = false;
         self.applied.clear();
     }
@@ -174,9 +216,9 @@ impl DocumentStore for FakeStore {
             .borrow()
             .receipts
             .get(&request)
-            .map(|(stored, version)| Receipt {
+            .map(|(stored, durable)| Receipt {
                 matches: stored == fingerprint,
-                version: *version,
+                durable: durable.clone(),
             }))
     }
 
@@ -185,8 +227,8 @@ impl DocumentStore for FakeStore {
             .0
             .borrow()
             .memory
-            .contains_key(&id)
-            .then_some(BlockPresence::Live { owns_body: true }))
+            .get(&id)
+            .map(|body| BlockPresence::Body(token(body))))
     }
 
     fn apply(
@@ -194,36 +236,38 @@ impl DocumentStore for FakeStore {
         request: RequestId,
         fingerprint: &Fingerprint,
         change: &DocumentChange,
-    ) -> Result<u64, ApplyFailure> {
+    ) -> Result<Durable, ApplyFailure> {
         let mut model = self.0.borrow_mut();
-        assert!(!model.pending && !model.broken, "apply while not clean");
+        assert!(
+            model.pending.is_none() && !model.broken,
+            "apply while not clean"
+        );
         match model.take_fault() {
             Fault::Partial => {
                 model.broken = true;
                 Err(ApplyFailure::Partial(failure("partial")))
             }
             fault => {
-                match change {
+                let block = match change {
                     DocumentChange::CreateDocument { id } => {
-                        model.memory.insert(*id, String::new());
+                        model.set_body(*id, "");
+                        *id
                     }
                     DocumentChange::SetBody { id, body } => {
-                        model.memory.insert(*id, body.clone());
+                        model.set_body(*id, body);
+                        *id
                     }
-                }
+                };
                 *model.applied.entry(request).or_default() += 1;
                 match fault {
-                    Fault::None => {
-                        model.commit(request, fingerprint);
-                        Ok(model.version)
-                    }
+                    Fault::None => Ok(model.commit(request, fingerprint, block)),
                     Fault::BeforeCommit => {
-                        model.pending = true;
+                        model.pending = Some(block);
                         Err(ApplyFailure::NotDurable(failure("before commit")))
                     }
                     Fault::AfterCommit | Fault::Partial => {
-                        model.commit(request, fingerprint);
-                        model.pending = true;
+                        model.commit(request, fingerprint, block);
+                        model.pending = Some(block);
                         Err(ApplyFailure::NotDurable(failure("result lost")))
                     }
                 }
@@ -235,22 +279,24 @@ impl DocumentStore for FakeStore {
         &mut self,
         request: RequestId,
         fingerprint: &Fingerprint,
-    ) -> Result<u64, StoreFailure> {
+    ) -> Result<Durable, StoreFailure> {
         let mut model = self.0.borrow_mut();
-        assert!(model.pending, "persist_pending without a pending change");
+        let block = model
+            .pending
+            .expect("persist_pending without a pending change");
         assert!(
             !model.receipts.contains_key(&request),
             "persist_pending would append a committed request twice"
         );
         match model.take_fault() {
             Fault::None | Fault::Partial => {
-                model.commit(request, fingerprint);
-                model.pending = false;
-                Ok(model.version)
+                let durable = model.commit(request, fingerprint, block);
+                model.pending = None;
+                Ok(durable)
             }
             Fault::BeforeCommit => Err(failure("before commit")),
             Fault::AfterCommit => {
-                model.commit(request, fingerprint);
+                model.commit(request, fingerprint, block);
                 Err(failure("result lost"))
             }
         }
@@ -258,19 +304,22 @@ impl DocumentStore for FakeStore {
 
     fn acknowledge_durable(&mut self, version: u64) -> Result<(), StoreFailure> {
         let mut model = self.0.borrow_mut();
-        assert!(model.pending, "acknowledge without a pending change");
+        assert!(
+            model.pending.is_some(),
+            "acknowledge without a pending change"
+        );
         assert_eq!(
             model.memory, model.durable,
             "acknowledged state is not durable"
         );
         assert_eq!(version, model.version);
-        model.pending = false;
+        model.pending = None;
         Ok(())
     }
 
     fn committed_view(&self) -> Result<WorkspaceView, StoreFailure> {
         let model = self.0.borrow();
-        if model.pending || model.broken {
+        if model.pending.is_some() || model.broken {
             return Err(failure("not clean"));
         }
         Ok(WorkspaceView {
@@ -284,8 +333,8 @@ impl DocumentStore for FakeStore {
                         parent: None,
                         depth: 0,
                         content: BlockContent::Body(BodyView {
-                            text: body.clone(),
-                            version: BodyVersion::new("fake"),
+                            text: body.0.clone(),
+                            version: token(body),
                         }),
                     }],
                 })
@@ -298,7 +347,6 @@ impl DocumentStore for FakeStore {
 enum Op {
     Create {
         block: u8,
-        stale: bool,
         fault: Fault,
     },
     Edit {
@@ -326,11 +374,7 @@ fn fault() -> impl Strategy<Value = Fault> {
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        (0u8..4, any::<bool>(), fault()).prop_map(|(block, stale, fault)| Op::Create {
-            block,
-            stale,
-            fault
-        }),
+        (0u8..4, fault()).prop_map(|(block, fault)| Op::Create { block, fault }),
         (0u8..4, 0u8..3, any::<bool>(), fault()).prop_map(|(block, body, stale, fault)| {
             Op::Edit {
                 block,
@@ -350,7 +394,7 @@ fn op() -> impl Strategy<Value = Op> {
 fn check(
     model: &Model,
     coordinator: &DocumentCoordinator<FakeStore>,
-    outcome: &Result<radiora_core::app::Saved, CommandError>,
+    outcome: &Result<Saved, CommandError>,
     request: Option<&Request>,
     last_version: &mut u64,
 ) {
@@ -364,11 +408,22 @@ fn check(
     if let Ok(saved) = outcome {
         assert!(!coordinator.is_dirty());
         assert!(saved.version <= model.version);
+        if let Some(request) = request {
+            // Fresh or replayed, the answer is the result recorded for this very request.
+            assert_eq!(saved.request, request.id);
+            assert_eq!(saved.block, request.command.target());
+            let (_, recorded) = &model.receipts[&request.id];
+            assert_eq!(
+                (saved.version, &saved.body),
+                (recorded.version, &recorded.body)
+            );
+        }
         if let (Some(request), false) = (request, saved.replayed) {
             match &request.command {
                 DocumentCommand::CreateDocument { id } => assert!(model.durable.contains_key(id)),
-                DocumentCommand::UpdateBody { id, body } => {
-                    assert_eq!(model.durable.get(id), Some(body))
+                DocumentCommand::UpdateBody { id, body, .. } => {
+                    assert_eq!(&model.durable[id].0, body);
+                    assert_eq!(saved.body, token(&model.durable[id]));
                 }
             }
         }
@@ -380,9 +435,17 @@ fn check(
             assert_eq!(view.version, model.version);
             let published: BTreeMap<_, _> = view
                 .blocks()
-                .filter_map(|b| Some((b.id, b.own_body()?.text.clone())))
+                .filter_map(|b| Some((b.id, b.own_body()?.clone())))
                 .collect();
-            assert_eq!(published, model.durable);
+            let durable: BTreeMap<_, _> = model
+                .durable
+                .iter()
+                .map(|(id, body)| {
+                    let (text, version) = (body.0.clone(), token(body));
+                    (*id, BodyView { text, version })
+                })
+                .collect();
+            assert_eq!(published, durable);
         }
         Err(error) => assert!(matches!(
             error,
@@ -405,31 +468,40 @@ proptest! {
         let mut issued: u128 = 0;
         let mut fresh_request = || { issued += 1; RequestId::new(Uuid::from_u128(issued)) };
         for op in ops {
-            let base = |stale: bool, coordinator: &DocumentCoordinator<FakeStore>| {
-                let current = coordinator.version();
-                if stale { current.saturating_sub(1) } else { current }
-            };
             let (outcome, request) = match op {
-                Op::Create { block: n, stale, fault } => {
+                Op::Create { block: n, fault } => {
                     let request = Request {
                         id: fresh_request(),
-                        base: base(stale, &coordinator),
                         command: DocumentCommand::CreateDocument { id: block(n) },
                     };
                     model.borrow_mut().fault = Some(fault);
                     (coordinator.execute(request.clone()), Some(request))
                 }
                 Op::Edit { block: n, body, stale, fault } => {
+                    // The version of this Block only; other Blocks may have changed since.
+                    let saved = model.borrow().durable.get(&block(n)).map(token);
+                    let known = saved.is_some();
                     let request = Request {
                         id: fresh_request(),
-                        base: base(stale, &coordinator),
                         command: DocumentCommand::UpdateBody {
                             id: block(n),
+                            base: saved.filter(|_| !stale).unwrap_or_else(|| version("old")),
                             body: ["", "a", "本文"][usize::from(body)].into(),
                         },
                     };
+                    let ready = coordinator.is_ready();
+                    let before = model.borrow().memory.clone();
                     model.borrow_mut().fault = Some(fault);
-                    (coordinator.execute(request.clone()), Some(request))
+                    let outcome = coordinator.execute(request.clone());
+                    let conflict = matches!(
+                        outcome,
+                        Err(CommandError::Plan(PlanError::BodyConflict(_)))
+                    );
+                    prop_assert_eq!(conflict, ready && known && stale);
+                    if conflict {
+                        prop_assert_eq!(&before, &model.borrow().memory);
+                    }
+                    (outcome, Some(request))
                 }
                 Op::ResendLast => match last.clone() {
                     Some(request) => (coordinator.execute(request.clone()), Some(request)),
@@ -439,10 +511,8 @@ proptest! {
                     model.borrow_mut().fault = Some(fault);
                     (coordinator.retry(), None)
                 }
-                Op::View => (coordinator.view().map(|view| radiora_core::app::Saved {
-                    version: view.version,
-                    replayed: true,
-                }), None),
+                // `check` reads the view after every step.
+                Op::View => (Err(CommandError::NothingToRetry), None),
                 Op::Reopen => {
                     model.borrow_mut().reopen();
                     coordinator = DocumentCoordinator::new(FakeStore(model.clone()));

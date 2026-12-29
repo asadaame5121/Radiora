@@ -6,13 +6,13 @@
 //! type, TreeID, graph index, SQL text or file path crosses this boundary, and storage
 //! causes stay in the logs.
 
-use radiora_core::app::{
-    BlockContent, BlockView, BodyView, CommandError, TargetView, TopicView, WorkspaceView,
-};
+use crate::error_dto::ErrorDto;
+use radiora_core::app::{BlockContent, BlockView, BodyView, TargetView, TopicView, WorkspaceView};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Upper bound of one body (and one reference heading) in UTF-8 bytes, so that a single
-/// value in an IPC message stays bounded. Shared with the body writes of feat B.
+/// value in an IPC message stays bounded. Shared with the body writes (`write_dto`).
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 /// The largest generation a JavaScript number represents exactly (`Number.MAX_SAFE_INTEGER`).
@@ -23,18 +23,24 @@ pub const MAX_GENERATION: u64 = (1 << 53) - 1;
 #[serde(deny_unknown_fields)]
 pub struct ReadSavedWorkspaceRequest {}
 
-impl ReadSavedWorkspaceRequest {
-    /// Validates the raw `request` argument; a missing argument is invalid too, so that every
-    /// malformed call is answered with `invalid_request` rather than a Tauri error string.
-    pub fn parse(raw: Option<serde_json::Value>) -> Result<Self, ErrorDto> {
-        let raw =
-            raw.ok_or_else(|| ErrorDto::invalid_request("the request argument is missing"))?;
-        // serde also accepts a struct as a sequence; the contract is a JSON object only.
-        if !raw.is_object() {
-            return Err(ErrorDto::invalid_request("the request is not an object"));
-        }
-        serde_json::from_value(raw).map_err(|error| ErrorDto::invalid_request(&error.to_string()))
+/// Validates the raw `request` argument; a missing argument is invalid too, so that every
+/// malformed call is answered with `invalid_request` rather than a Tauri error string.
+pub fn parse_request<T: DeserializeOwned>(raw: Option<serde_json::Value>) -> Result<T, ErrorDto> {
+    let raw = raw.ok_or_else(|| ErrorDto::invalid_request("the request argument is missing"))?;
+    // serde also accepts a struct as a sequence; the contract is a JSON object only.
+    if !raw.is_object() {
+        return Err(ErrorDto::invalid_request("the request is not an object"));
     }
+    serde_json::from_value(raw).map_err(|error| ErrorDto::invalid_request(&error.to_string()))
+}
+
+/// Refuses a generation JavaScript could not represent exactly.
+pub fn safe_generation(version: u64) -> Result<u64, ErrorDto> {
+    if version > MAX_GENERATION {
+        tracing::error!(version, "the generation exceeds a safe JavaScript number");
+        return Err(ErrorDto::storage());
+    }
+    Ok(version)
 }
 
 /// Response of `read_saved_workspace`: the saved read model.
@@ -113,15 +119,8 @@ impl TryFrom<WorkspaceView> for SavedWorkspaceDto {
     type Error = ErrorDto;
 
     fn try_from(view: WorkspaceView) -> Result<Self, ErrorDto> {
-        if view.version > MAX_GENERATION {
-            tracing::error!(
-                generation = view.version,
-                "the generation exceeds a safe JavaScript number"
-            );
-            return Err(ErrorDto::storage());
-        }
         Ok(Self {
-            generation: view.version,
+            generation: safe_generation(view.version)?,
             topics: view
                 .topics
                 .into_iter()
@@ -199,96 +198,11 @@ fn bounded_body(row: &str, body: BodyView) -> Result<(String, String), ErrorDto>
     Ok((body.text, body.version.as_str().to_owned()))
 }
 
-/// Stable error kinds the frontend branches on. Messages are for display only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorKind {
-    /// The request failed validation.
-    InvalidRequest,
-    /// The workspace could not be opened in this process.
-    WorkspaceUnavailable,
-    /// A write is running; read again after it settles. Reads never wait for it.
-    Busy,
-    /// An applied change is not durable yet; the saved read model is withheld until it is.
-    PersistPending,
-    /// The workspace must be reopened.
-    RecoveryRequired,
-    /// A body or heading exceeds `MAX_BODY_BYTES`.
-    BodyTooLarge,
-    /// Reading the workspace failed.
-    Storage,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ErrorDto {
-    pub kind: ErrorKind,
-    pub message: String,
-    /// The logical Block ID the error is about (`body_too_large`), otherwise `null`.
-    pub block_id: Option<String>,
-}
-
-impl ErrorDto {
-    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-            block_id: None,
-        }
-    }
-
-    /// The validation detail goes to the log only.
-    pub fn invalid_request(detail: &str) -> Self {
-        tracing::debug!(detail, "refused an invalid request");
-        Self::new(ErrorKind::InvalidRequest, "要求の形式が正しくありません。")
-    }
-
-    pub fn storage() -> Self {
-        Self::new(ErrorKind::Storage, "ワークスペースを読み込めませんでした。")
-    }
-
-    pub fn busy() -> Self {
-        Self::new(
-            ErrorKind::Busy,
-            "保存中のため読み込めませんでした。保存の完了後に再読込してください。",
-        )
-    }
-
-    fn body_too_large(block_id: &str) -> Self {
-        Self {
-            block_id: Some(block_id.to_owned()),
-            ..Self::new(
-                ErrorKind::BodyTooLarge,
-                format!("本文が上限（{MAX_BODY_BYTES} bytes）を超えているため表示できません。"),
-            )
-        }
-    }
-
-    /// Maps a refused read of the coordinator. The cause is logged by the caller.
-    pub fn from_read(error: &CommandError) -> Self {
-        match error {
-            CommandError::PersistPending => Self::new(
-                ErrorKind::PersistPending,
-                "保存されていない変更があるため読み込めませんでした。保存の再試行後に再読込してください。",
-            ),
-            CommandError::RecoveryRequired => Self::new(
-                ErrorKind::RecoveryRequired,
-                "ワークスペースを開き直す必要があります。アプリを再起動してください。",
-            ),
-            CommandError::Store(_)
-            | CommandError::Persist(_)
-            | CommandError::Plan(_)
-            | CommandError::StaleVersion { .. }
-            | CommandError::RequestReused(_)
-            | CommandError::NothingToRetry => Self::storage(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use radiora_core::app::{BodyVersion, StoreFailure};
+    use crate::error_dto::ErrorKind;
+    use radiora_core::app::BodyVersion;
     use radiora_core::model::BlockId;
     use serde_json::json;
 
@@ -384,7 +298,7 @@ mod tests {
 
     #[test]
     fn the_request_is_an_empty_object_and_rejects_unknown_fields() {
-        let parse = |raw: Option<serde_json::Value>| ReadSavedWorkspaceRequest::parse(raw);
+        let parse = parse_request::<ReadSavedWorkspaceRequest>;
         assert!(parse(Some(json!({}))).is_ok());
         for raw in [
             None,
@@ -437,39 +351,5 @@ mod tests {
         view.version = MAX_GENERATION + 1;
         let error = SavedWorkspaceDto::try_from(view).expect_err("unsafe");
         assert_eq!(error.kind, ErrorKind::Storage);
-    }
-
-    #[test]
-    fn error_kinds_are_stable_and_carry_no_storage_detail() {
-        let kinds = [
-            (ErrorKind::InvalidRequest, "invalid_request"),
-            (ErrorKind::WorkspaceUnavailable, "workspace_unavailable"),
-            (ErrorKind::Busy, "busy"),
-            (ErrorKind::PersistPending, "persist_pending"),
-            (ErrorKind::RecoveryRequired, "recovery_required"),
-            (ErrorKind::BodyTooLarge, "body_too_large"),
-            (ErrorKind::Storage, "storage"),
-        ];
-        for (kind, text) in kinds {
-            assert_eq!(serde_json::to_value(kind).expect("json"), json!(text));
-        }
-        assert_eq!(
-            ErrorDto::from_read(&CommandError::PersistPending).kind,
-            ErrorKind::PersistPending
-        );
-        assert_eq!(
-            ErrorDto::from_read(&CommandError::RecoveryRequired).kind,
-            ErrorKind::RecoveryRequired
-        );
-        let cause = std::io::Error::other("SELECT * FROM updates at C:\\data\\workspace.db");
-        let storage = ErrorDto::from_read(&CommandError::Store(StoreFailure::new(cause)));
-        assert_eq!(
-            serde_json::to_value(&storage).expect("json"),
-            json!({
-                "kind": "storage",
-                "message": "ワークスペースを読み込めませんでした。",
-                "blockId": null
-            })
-        );
     }
 }

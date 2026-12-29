@@ -3,7 +3,7 @@
  * crates/radiora-desktop/tauri.conf.json, warms up the page entry, then runs
  * `cargo run -p radiora-desktop`. Closing the window stops Vite.
  *
- * - default: the v3 page (`v3.html`), which reads the workspace over Tauri invoke.
+ * - default: the v3 page (`v3.html`), which reads the workspace and saves bodies over Tauri invoke.
  * - `--mock-shell`: the existing UI on `vite --mode mock` (stage A).
  *
  * Other arguments are passed to `cargo run`. `--release` is rejected: only a dev build shows

@@ -3,7 +3,7 @@
 //! connection with a SQLite trigger, so the product code carries no test hook.
 
 use radiora_core::app::{
-    CommandError, DocumentCommand, DocumentCoordinator, PlanError, Request, RequestId, Saved,
+    BodyVersion, CommandError, DocumentCommand, DocumentCoordinator, PlanError, Request, RequestId,
 };
 use radiora_core::model::BlockId;
 use radiora_infra::workspace::{WorkspaceError, WorkspaceStore, issue_block_id};
@@ -32,27 +32,38 @@ fn new_id() -> RequestId {
     RequestId::new(Uuid::now_v7())
 }
 
-fn create(id: RequestId, base: u64, block: BlockId) -> Request {
+fn create(id: RequestId, block: BlockId) -> Request {
     Request {
         id,
-        base,
         command: DocumentCommand::CreateDocument { id: block },
     }
 }
 
-fn edit(id: RequestId, base: u64, block: BlockId, body: &str) -> Request {
+fn edit(id: RequestId, base: &BodyVersion, block: BlockId, body: &str) -> Request {
     Request {
         id,
-        base,
         command: DocumentCommand::UpdateBody {
             id: block,
+            base: base.clone(),
             body: body.into(),
         },
     }
 }
 
-fn saved(version: u64, replayed: bool) -> Saved {
-    Saved { version, replayed }
+/// Creates a document and returns the version of its empty body.
+fn created(app: &mut Coordinator, block: BlockId) -> BodyVersion {
+    app.execute(create(new_id(), block)).expect("create").body
+}
+
+/// Saves `body` on top of `base` with a new request and returns the new body version.
+fn save(app: &mut Coordinator, base: &BodyVersion, block: BlockId, body: &str) -> BodyVersion {
+    app.execute(edit(new_id(), base, block, body))
+        .expect("edit")
+        .body
+}
+
+fn is_conflict(error: &CommandError, block: BlockId) -> bool {
+    matches!(error, CommandError::Plan(PlanError::BodyConflict(id)) if *id == block)
 }
 
 fn bodies(coordinator: &Coordinator) -> Vec<(BlockId, String)> {
@@ -92,16 +103,11 @@ fn saved_documents_and_bodies_survive_reopening() {
     let (first, second) = (block(), block());
     {
         let mut app = open(&path);
-        assert_eq!(
-            app.execute(create(new_id(), 0, first)).expect("create"),
-            saved(1, false)
-        );
-        app.execute(create(new_id(), 1, second)).expect("create");
-        app.execute(edit(new_id(), 2, first, "思索の連鎖 🌱\n二行目"))
-            .expect("edit");
-        app.execute(edit(new_id(), 3, second, "後で消す"))
-            .expect("edit");
-        app.execute(edit(new_id(), 4, second, "")).expect("clear");
+        let first_base = created(&mut app, first);
+        let second_base = created(&mut app, second);
+        save(&mut app, &first_base, first, "思索の連鎖 🌱\n二行目");
+        let second_base = save(&mut app, &second_base, second, "後で消す");
+        save(&mut app, &second_base, second, "");
         assert_eq!(app.version(), 5);
     }
     let app = open(&path);
@@ -122,24 +128,65 @@ fn saved_documents_and_bodies_survive_reopening() {
 }
 
 #[test]
+fn the_saved_body_version_is_the_one_the_read_model_publishes() {
+    let (_dir, path) = temp_db();
+    let id = block();
+    let mut app = open(&path);
+    let base = created(&mut app, id);
+    let published = |app: &Coordinator| {
+        app.view().expect("view").topics[0].blocks[0]
+            .own_body()
+            .expect("a body")
+            .version
+            .clone()
+    };
+    assert_eq!(published(&app), base);
+    let saved = save(&mut app, &base, id, "本文");
+    assert_ne!(saved, base);
+    assert_eq!(published(&app), saved);
+    drop(app);
+    assert_eq!(published(&open(&path)), saved);
+}
+
+#[test]
 fn a_resent_request_returns_its_recorded_result_without_reapplying() {
     let (_dir, path) = temp_db();
     let id = block();
     let mut app = open(&path);
-    app.execute(create(new_id(), 0, id)).expect("create");
-    let request = new_id();
-    assert_eq!(
-        app.execute(edit(request, 1, id, "once")).expect("edit"),
-        saved(2, false)
-    );
-    assert_eq!(
-        app.execute(edit(request, 1, id, "once")).expect("resend"),
-        saved(2, true)
-    );
+    let base = created(&mut app, id);
+    let request = edit(new_id(), &base, id, "once");
+    let first = app.execute(request.clone()).expect("edit");
+    assert_eq!((first.version, first.replayed), (2, false));
+    // The base is no longer current, but the request is recognised before the version check.
+    let resent = app.execute(request.clone()).expect("resend");
+    assert_eq!((resent.version, resent.replayed), (2, true));
+    assert_eq!(resent.body, first.body);
     drop(app);
-    let reopened = open(&path);
+    let mut reopened = open(&path);
+    assert_eq!(reopened.execute(request).expect("resend"), resent);
     assert_eq!(reopened.version(), 2);
     assert_eq!(bodies(&reopened), vec![(id, "once".into())]);
+}
+
+/// A replay must not hand out the current version: the client would overwrite the edit made
+/// in between without noticing it.
+#[test]
+fn a_replay_returns_the_body_version_of_its_own_save() {
+    let (_dir, path) = temp_db();
+    let id = block();
+    let mut app = open(&path);
+    let base = created(&mut app, id);
+    let request = edit(new_id(), &base, id, "mine");
+    let mine = app.execute(request.clone()).expect("edit");
+    save(&mut app, &mine.body, id, "theirs");
+
+    let replay = app.execute(request).expect("resend");
+    assert_eq!(replay.body, mine.body);
+    let error = app
+        .execute(edit(new_id(), &replay.body, id, "mine, continued"))
+        .unwrap_err();
+    assert!(is_conflict(&error, id));
+    assert_eq!(bodies(&app), vec![(id, "theirs".into())]);
 }
 
 #[test]
@@ -147,10 +194,11 @@ fn a_request_id_cannot_be_reused_for_another_operation() {
     let (_dir, path) = temp_db();
     let id = block();
     let mut app = open(&path);
-    app.execute(create(new_id(), 0, id)).expect("create");
+    let base = created(&mut app, id);
     let request = new_id();
-    app.execute(edit(request, 1, id, "first")).expect("edit");
-    let error = app.execute(edit(request, 1, id, "second")).unwrap_err();
+    app.execute(edit(request, &base, id, "first"))
+        .expect("edit");
+    let error = app.execute(edit(request, &base, id, "second")).unwrap_err();
     assert!(matches!(error, CommandError::RequestReused(reused) if reused == request));
     assert_eq!(bodies(&app), vec![(id, "first".into())]);
 }
@@ -160,30 +208,44 @@ fn an_unchanged_body_is_recorded_without_a_new_version() {
     let (_dir, path) = temp_db();
     let id = block();
     let mut app = open(&path);
-    app.execute(create(new_id(), 0, id)).expect("create");
-    app.execute(edit(new_id(), 1, id, "same")).expect("edit");
+    let base = created(&mut app, id);
+    let base = save(&mut app, &base, id, "same");
     let no_op = app
-        .execute(edit(new_id(), 2, id, "same"))
+        .execute(edit(new_id(), &base, id, "same"))
         .expect("no-op edit");
-    assert_eq!(no_op, saved(2, false));
+    assert_eq!((no_op.version, no_op.replayed), (2, false));
+    assert_eq!(no_op.body, base);
 }
 
 #[test]
-fn a_stale_base_version_is_rejected_without_changing_the_document() {
+fn an_older_body_version_conflicts_even_when_the_text_returned_to_it() {
     let (_dir, path) = temp_db();
     let id = block();
     let mut app = open(&path);
-    app.execute(create(new_id(), 0, id)).expect("create");
-    app.execute(edit(new_id(), 1, id, "newer")).expect("edit");
-    let error = app.execute(edit(new_id(), 1, id, "older")).unwrap_err();
-    assert!(matches!(
-        error,
-        CommandError::StaleVersion {
-            base: 1,
-            current: 2
-        }
-    ));
-    assert_eq!(bodies(&app), vec![(id, "newer".into())]);
+    let empty = created(&mut app, id);
+    let written = save(&mut app, &empty, id, "text");
+    save(&mut app, &written, id, "");
+    let before = app.view().expect("view");
+    for old in [&empty, &written] {
+        let error = app.execute(edit(new_id(), old, id, "older")).unwrap_err();
+        assert!(is_conflict(&error, id));
+    }
+    assert_eq!(app.view().expect("view"), before, "nothing changed");
+}
+
+#[test]
+fn saving_another_block_is_not_a_conflict() {
+    let (_dir, path) = temp_db();
+    let (first, second) = (block(), block());
+    let mut app = open(&path);
+    let first_base = created(&mut app, first);
+    let second_base = created(&mut app, second);
+    save(&mut app, &second_base, second, "other");
+    save(&mut app, &first_base, first, "mine");
+    assert_eq!(
+        bodies(&app),
+        vec![(first, "mine".into()), (second, "other".into())]
+    );
 }
 
 #[test]
@@ -192,12 +254,14 @@ fn unknown_and_duplicate_blocks_are_rejected() {
     let id = block();
     let missing = block();
     let mut app = open(&path);
-    app.execute(create(new_id(), 0, id)).expect("create");
-    let error = app.execute(edit(new_id(), 1, missing, "x")).unwrap_err();
+    let base = created(&mut app, id);
+    let error = app
+        .execute(edit(new_id(), &base, missing, "x"))
+        .unwrap_err();
     assert!(
         matches!(error, CommandError::Plan(PlanError::UnknownBlock(unknown)) if unknown == missing)
     );
-    let error = app.execute(create(new_id(), 1, id)).unwrap_err();
+    let error = app.execute(create(new_id(), id)).unwrap_err();
     assert!(
         matches!(error, CommandError::Plan(PlanError::DuplicateBlock(duplicate)) if duplicate == id)
     );
@@ -207,37 +271,42 @@ fn unknown_and_duplicate_blocks_are_rejected() {
 #[test]
 fn a_failed_save_stays_dirty_and_retry_persists_it_once() {
     let (_dir, path) = temp_db();
-    let id = block();
+    let (id, other) = (block(), block());
     let mut app = open(&path);
-    app.execute(create(new_id(), 0, id)).expect("create");
-    app.execute(edit(new_id(), 1, id, "saved")).expect("edit");
+    let base = created(&mut app, id);
+    let other_base = created(&mut app, other);
 
     set_write_failure(&path, true);
-    let request = new_id();
-    let error = app
-        .execute(edit(request, 2, id, "saved, then more"))
-        .unwrap_err();
+    let request = edit(new_id(), &base, id, "saved late");
+    let error = app.execute(request.clone()).unwrap_err();
     assert!(matches!(error, CommandError::Persist(_)));
     assert!(app.is_dirty());
     assert_eq!(app.version(), 2);
     assert!(matches!(app.view(), Err(CommandError::PersistPending)));
-    let other = app.execute(edit(new_id(), 2, id, "other")).unwrap_err();
-    assert!(matches!(other, CommandError::PersistPending));
+    let refused = app
+        .execute(edit(new_id(), &other_base, other, "other"))
+        .unwrap_err();
+    assert!(matches!(refused, CommandError::PersistPending));
     assert!(matches!(app.retry(), Err(CommandError::Persist(_))));
 
     set_write_failure(&path, false);
-    assert_eq!(app.retry().expect("retry"), saved(3, false));
+    let retried = app.retry().expect("retry");
+    assert_eq!((retried.version, retried.replayed), (3, false));
+    assert_eq!((retried.request, retried.block), (request.id, id));
     assert!(!app.is_dirty());
     assert!(matches!(app.retry(), Err(CommandError::NothingToRetry)));
-    let again = app
-        .execute(edit(request, 2, id, "saved, then more"))
-        .expect("resend");
-    assert_eq!(again, saved(3, true));
+    let again = app.execute(request).expect("resend");
+    assert_eq!((again.version, again.replayed), (3, true));
+    assert_eq!(again.body, retried.body);
+    save(&mut app, &retried.body, id, "and then more");
     drop(app);
 
     let reopened = open(&path);
-    assert_eq!(reopened.version(), 3);
-    assert_eq!(bodies(&reopened), vec![(id, "saved, then more".into())]);
+    assert_eq!(reopened.version(), 4);
+    assert_eq!(
+        bodies(&reopened),
+        vec![(id, "and then more".into()), (other, String::new())]
+    );
 }
 
 #[test]
@@ -245,38 +314,44 @@ fn resending_the_failed_request_persists_it_like_retry() {
     let (_dir, path) = temp_db();
     let id = block();
     let mut app = open(&path);
-    app.execute(create(new_id(), 0, id)).expect("create");
+    let base = created(&mut app, id);
 
     set_write_failure(&path, true);
     let request = new_id();
-    app.execute(edit(request, 1, id, "draft")).unwrap_err();
-    let reused = app.execute(edit(request, 1, id, "changed")).unwrap_err();
+    app.execute(edit(request, &base, id, "draft")).unwrap_err();
+    let reused = app
+        .execute(edit(request, &base, id, "changed"))
+        .unwrap_err();
     assert!(matches!(reused, CommandError::RequestReused(_)));
     set_write_failure(&path, false);
 
-    assert_eq!(
-        app.execute(edit(request, 1, id, "draft")).expect("resend"),
-        saved(2, false)
-    );
+    let saved = app
+        .execute(edit(request, &base, id, "draft"))
+        .expect("resend");
+    assert_eq!((saved.version, saved.replayed), (2, false));
     assert_eq!(bodies(&app), vec![(id, "draft".into())]);
 }
 
 #[test]
-fn an_unsaved_change_is_lost_on_reopen_and_never_published() {
+fn an_unsaved_change_is_lost_on_reopen_and_its_request_applies_once() {
     let (_dir, path) = temp_db();
     let id = block();
-    {
-        let mut app = open(&path);
-        app.execute(create(new_id(), 0, id)).expect("create");
-        app.execute(edit(new_id(), 1, id, "durable")).expect("edit");
-        set_write_failure(&path, true);
-        app.execute(edit(new_id(), 2, id, "never saved"))
-            .unwrap_err();
-    }
+    let mut app = open(&path);
+    let base = created(&mut app, id);
+    let base = save(&mut app, &base, id, "durable");
+    set_write_failure(&path, true);
+    let request = edit(new_id(), &base, id, "durable, then more");
+    app.execute(request.clone()).unwrap_err();
+    drop(app);
     set_write_failure(&path, false);
-    let reopened = open(&path);
+
+    let mut reopened = open(&path);
     assert_eq!(reopened.version(), 2);
     assert_eq!(bodies(&reopened), vec![(id, "durable".into())]);
+    let saved = reopened.execute(request.clone()).expect("resend");
+    assert_eq!((saved.version, saved.replayed), (3, false));
+    assert!(reopened.execute(request).expect("resend again").replayed);
+    assert_eq!(bodies(&reopened), vec![(id, "durable, then more".into())]);
 }
 
 #[test]
@@ -293,7 +368,7 @@ fn another_store_schema_version_is_refused() {
     let error = WorkspaceStore::open(&path).err().expect("refused");
     assert!(matches!(
         error,
-        WorkspaceError::SchemaMismatch { expected: 1, .. }
+        WorkspaceError::SchemaMismatch { expected: 2, .. }
     ));
 }
 
@@ -329,8 +404,8 @@ fn the_stored_document_follows_the_shared_schema_v1() {
     let id = block();
     {
         let mut app = open(&path);
-        app.execute(create(new_id(), 0, id)).expect("create");
-        app.execute(edit(new_id(), 1, id, "本文")).expect("edit");
+        let base = created(&mut app, id);
+        save(&mut app, &base, id, "本文");
     }
     let db = Connection::open(&path).expect("second connection");
     let snapshot: Vec<u8> = db

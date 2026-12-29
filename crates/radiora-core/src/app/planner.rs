@@ -22,6 +22,12 @@ pub enum PlanError {
     /// A reference item shows its target's body and has none of its own to edit.
     #[error("block {0} does not own a body")]
     NoBody(BlockId),
+    /// The Block, or one of its ancestors, is in the trash. Restorable, unlike `UnknownBlock`.
+    #[error("block {0} is in the trash")]
+    Trashed(BlockId),
+    /// The body changed since the version the command is based on.
+    #[error("the body of block {0} changed since the version the edit is based on")]
+    BodyConflict(BlockId),
 }
 
 /// `presence` is the read state of `command.target()`.
@@ -34,12 +40,14 @@ pub fn plan(
             None => Ok(DocumentChange::CreateDocument { id: *id }),
             Some(_) => Err(PlanError::DuplicateBlock(*id)),
         },
-        DocumentCommand::UpdateBody { id, body } => match presence {
-            Some(BlockPresence::Live { owns_body: true }) => Ok(DocumentChange::SetBody {
+        DocumentCommand::UpdateBody { id, base, body } => match presence {
+            Some(BlockPresence::Body(current)) if current == *base => Ok(DocumentChange::SetBody {
                 id: *id,
                 body: body.clone(),
             }),
-            Some(BlockPresence::Live { owns_body: false }) => Err(PlanError::NoBody(*id)),
+            Some(BlockPresence::Body(_)) => Err(PlanError::BodyConflict(*id)),
+            Some(BlockPresence::Reference) => Err(PlanError::NoBody(*id)),
+            Some(BlockPresence::Trashed) => Err(PlanError::Trashed(*id)),
             Some(BlockPresence::Retired) | None => Err(PlanError::UnknownBlock(*id)),
         },
     }

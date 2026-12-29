@@ -3,10 +3,9 @@
 use super::*;
 use radiora_core::app::{DocumentCommand, Request};
 
-fn request(base: u64, command: DocumentCommand) -> (RequestId, Fingerprint) {
+fn request(command: DocumentCommand) -> (RequestId, Fingerprint) {
     let request = Request {
         id: RequestId::new(Uuid::now_v7()),
-        base,
         command,
     };
     (request.id, request.fingerprint())
@@ -22,28 +21,27 @@ fn a_lost_commit_result_is_settled_by_its_receipt() {
     let path = dir.path().join("workspace.db");
     let id = issue_block_id().expect("block id");
     let mut store = WorkspaceStore::open(&path).expect("open");
-    let (create, create_fp) = request(0, DocumentCommand::CreateDocument { id });
-    store
+    let (create, create_fp) = request(DocumentCommand::CreateDocument { id });
+    let created = store
         .apply(create, &create_fp, &DocumentChange::CreateDocument { id })
         .expect("create");
 
-    let (edit, edit_fp) = request(
-        1,
-        DocumentCommand::UpdateBody {
-            id,
-            body: "durable".into(),
-        },
-    );
+    let (edit, edit_fp) = request(DocumentCommand::UpdateBody {
+        id,
+        base: created.body,
+        body: "durable".into(),
+    });
     let saved_before = store.saved.clone();
     let change = DocumentChange::SetBody {
         id,
         body: "durable".into(),
     };
-    assert_eq!(store.apply(edit, &edit_fp, &change).expect("edit"), 2);
+    let durable = store.apply(edit, &edit_fp, &change).expect("edit");
+    assert_eq!(durable.version, 2);
 
     store.saved = saved_before;
     store.version = 1;
-    store.state = State::Pending;
+    store.state = State::Pending(durable.body.clone());
     assert!(store.committed_view().is_err());
 
     let receipt = store
@@ -54,23 +52,24 @@ fn a_lost_commit_result_is_settled_by_its_receipt() {
         receipt,
         Receipt {
             matches: true,
-            version: 2
+            durable: durable.clone()
         }
     );
-    store.acknowledge_durable(receipt.version).expect("settle");
+    store
+        .acknowledge_durable(receipt.durable.version)
+        .expect("settle");
     assert_eq!(store.durable_version(), 2);
-    let (next, next_fp) = request(
-        2,
-        DocumentCommand::UpdateBody {
-            id,
-            body: "next".into(),
-        },
-    );
+    let (next, next_fp) = request(DocumentCommand::UpdateBody {
+        id,
+        base: durable.body,
+        body: "next".into(),
+    });
     let next_change = DocumentChange::SetBody {
         id,
         body: "next".into(),
     };
-    assert_eq!(store.apply(next, &next_fp, &next_change).expect("next"), 3);
+    let next = store.apply(next, &next_fp, &next_change).expect("next");
+    assert_eq!(next.version, 3);
     drop(store);
 
     let reopened = WorkspaceStore::open(&path).expect("reopen");

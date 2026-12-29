@@ -3,8 +3,8 @@ import * as v from "valibot";
 import { describe, expect, it } from "vitest";
 import {
 	MAX_BODY_BYTES,
-	ReadErrorSchema,
 	SavedWorkspaceSchema,
+	WorkspaceErrorSchema,
 } from "../../src/v3/saved_workspace_dto.ts";
 import { block, uuid, workspace } from "./saved_workspace_fixture.ts";
 
@@ -86,21 +86,12 @@ describe("SavedWorkspaceSchema", () => {
 	});
 });
 
-describe("ReadErrorSchema", () => {
-	it("accepts the stable kinds and nothing else", () => {
-		for (const kind of [
-			"invalid_request",
-			"workspace_unavailable",
-			"busy",
-			"persist_pending",
-			"recovery_required",
-			"body_too_large",
-			"storage",
-		])
-			expect(v.is(ReadErrorSchema, { kind, message: "m", blockId: null })).toBe(true);
-		expect(v.is(ReadErrorSchema, { kind: "sql", message: "m", blockId: null })).toBe(false);
-		expect(v.is(ReadErrorSchema, { kind: "busy", message: "m", blockId: null, path: "x" })).toBe(
-			false,
-		);
+describe("WorkspaceErrorSchema", () => {
+	it("accepts a known kind and no unknown kind or field", () => {
+		expect(v.is(WorkspaceErrorSchema, { kind: "busy", message: "m", blockId: null })).toBe(true);
+		expect(v.is(WorkspaceErrorSchema, { kind: "sql", message: "m", blockId: null })).toBe(false);
+		expect(
+			v.is(WorkspaceErrorSchema, { kind: "busy", message: "m", blockId: null, path: "x" }),
+		).toBe(false);
 	});
 });

@@ -11,7 +11,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// Bumped on any incompatible change to the tables below or to the Loro layout in `schema.rs`.
-pub(super) const STORE_SCHEMA_VERSION: i64 = 1;
+pub(super) const STORE_SCHEMA_VERSION: i64 = 2;
 const FORMAT: &str = "radiora-v3-workspace";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// `PRAGMA synchronous` reports FULL as 2.
@@ -21,6 +21,8 @@ const SYNCHRONOUS_FULL: i64 = 2;
 pub(super) struct AppliedRequest {
     pub digest: Vec<u8>,
     pub version: u64,
+    /// Body version token of the target Block when the request was saved.
+    pub body_version: String,
 }
 
 /// What was read back from the store when opening an existing workspace.
@@ -66,7 +68,8 @@ impl Store {
              CREATE TABLE applied_request (
                request_id TEXT PRIMARY KEY,
                digest BLOB NOT NULL,
-               version INTEGER NOT NULL CHECK(version >= 0)
+               version INTEGER NOT NULL CHECK(version >= 0),
+               body_version TEXT NOT NULL
              ) STRICT;",
         )?;
         tx.execute(
@@ -85,27 +88,35 @@ impl Store {
         let row = self
             .db
             .query_row(
-                "SELECT digest, version FROM applied_request WHERE request_id = ?1",
+                "SELECT digest, version, body_version FROM applied_request WHERE request_id = ?1",
                 params![request.to_string()],
-                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()?;
-        row.map(|(digest, version)| {
+        row.map(|(digest, version, body_version)| {
             Ok(AppliedRequest {
                 digest,
                 version: to_version(version)?,
+                body_version,
             })
         })
         .transpose()
     }
 
     /// Makes one request durable: its update (if the request changed the document) and
-    /// its digest commit together, so a resent request is either fully recorded or absent.
+    /// its receipt commit together, so a resent request is either fully recorded or absent.
     pub fn append(
         &mut self,
         update: Option<&[u8]>,
         request: Uuid,
         digest: &[u8],
+        body_version: &str,
         current: u64,
     ) -> Result<u64> {
         let tx = self.db.transaction()?;
@@ -114,8 +125,9 @@ impl Store {
             None => current,
         };
         tx.execute(
-            "INSERT INTO applied_request(request_id, digest, version) VALUES (?1, ?2, ?3)",
-            params![request.to_string(), digest, to_sql(version)?],
+            "INSERT INTO applied_request(request_id, digest, version, body_version)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![request.to_string(), digest, to_sql(version)?, body_version],
         )?;
         tx.commit()?;
         Ok(version)
