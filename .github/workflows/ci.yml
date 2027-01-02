@@ -238,6 +238,41 @@ jobs:
           key: rust-rust-product-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'mise.lock') }}
       - run: mise run verify:rust
 
+  desktop-e2e:
+    name: v3 desktop end-to-end (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Set up pinned tools
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: "2026.10.17"
+          sha256: ${{ runner.os == 'Windows' && 'd38bd78b63ca1e913e1d55cbd1633b45e9b01f2735ac81b1915f84f75a3eb5cd' || 'fe6dd17e68e09682b31d2e7bb7bb755d22636ac1af5d94621e300f2ca9e9fe8a' }}
+          cache: false
+          install_args: --locked
+      - name: Cache Rust build inputs and outputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/e2e/
+          key: rust-desktop-e2e-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'mise.lock') }}
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Test the v3 app end to end
+        run: mise run test:desktop
+      - name: Upload the trace, screenshot and app log of a failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-e2e-results
+          path: test-results/desktop/
+          if-no-files-found: ignore
+
   rust-portable:
     name: Rust core and infra (Linux)
     runs-on: ubuntu-latest
@@ -336,6 +371,7 @@ jobs:
       - mutation-preflight
       - frontend-deno-free
       - rust-product
+      - desktop-e2e
       - rust-portable
       - cargo-deny
       - workflow-lint

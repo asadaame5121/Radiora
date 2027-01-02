@@ -20,7 +20,8 @@
 Rustへ移すdomain規則をTSにもproduction実装して二重管理しない。
 Frontendは非同期公開・draft・選択/focusの所有を検査する。TSの既存試験があることだけでRust移植を合格にしない。
 I/Nは本物のstorageを使い、mock APIの追加を実Backend検証と呼ばない。
-Nのdriver/CI接続方法はD2/D4で確定する。日本語IMEの実機受入は初回必須として残す。
+Nのdriverは、実アプリのWebView2へCDPでつなぐPlaywrightとする（D2、2026-12-29、#421。§5.1）。
+日本語IMEの実機受入は初回必須として残す。
 
 ## 2. 初回範囲の検証対応表
 
@@ -112,6 +113,25 @@ data-testid/role等の安定した操作点と観測版を使い、固定sleep�
 DB改変で画面操作を省略しない。セットアップだけfixture投入を許可し、対象操作は公開入口を通す。
 失敗時にtrace/screenshot、操作trace、DBの保存版と診断を残す。自動retryで緑になってもflakyとして追跡する。
 
+### 5.1 N層の実行方法（#421）
+
+`mise run test:desktop`（Windowsのみ）が、v3の画面を同梱したdebug buildを`target/e2e`に作り、
+`tests/desktop`を実行する。CIでは`desktop-e2e` jobが同じtaskを実行する。
+
+- testごとに一時フォルダーへ合成fixtureを書き、`RADIORA_V3_DATA_DIR`で渡す。利用者のデータは開かない。
+- WebView2のCDPポートとテスト専用のidentifierは、テスト用buildの設定に含める。管理者権限のprocess
+  （GitHubのWindows
+  runner）では、`WEBVIEW2_*`環境変数が[無視される](https://github.com/MicrosoftEdge/WebView2Feedback/issues/5640)ため。
+- WebViewのprofileは`%LOCALAPPDATA%\dev.radiora.v3.e2e`に置き、起動ごとに作り直す。利用者のアプリとは別になる。再起動後に見える内容は、保存済みworkspaceからだけ復元される。
+- 終了はウィンドウへのWM_CLOSEで行い、正常終了を確かめてから次のprocessを起動する。
+- 失敗時は、アプリのlog、残っているprocessのscreenshotとtraceを`test-results/desktop`へ残す。
+
+| test                                 | 対応                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------ |
+| `tests/desktop/body-restart.spec.ts` | E01のうち本文編集→保存→終了→再起動→本文と階層の復元。参照項目への反映とIMEは含まない |
+
+debug buildなので、release build・配布assetの確認には数えない。
+
 ## 6. 追加モデル検査の決定範囲
 
 追加は既存Alloyを拡張する。別のモデル検査器は今回選ばない。
@@ -166,7 +186,8 @@ skip/ignored/quarantineは合格へ数えず、理由・Issue・担当・見直�
 D1は責任分担・対応表・oracle/再現規約・初期予算を本書で決定した。
 D5はA01/A02の追加とA03監査を決定し、2026-10-31にモデル作成・実行を行った（§9）。 Rust PBT
 runnerは[製品Rust依存](v3-rust-dependencies.md)でproptestを採用した。 native
-driverはD2、command/version/実行thread/fault hookはD4、 CI gateはD3、全移行写像は#384で具体化する。
+driverはD2（§5.1で確定）、command/version/実行thread/fault hookはD4、 CI
+gateはD3、全移行写像は#384で具体化する。
 性能数値は[全体計画](tauri-migration-plan.md)と規模fixtureの既存条件を照合してV16へ引き継ぐ。
 本計画策定時には試験コード・Cargo・CI・Alloy本体・GitHub Issueを変更していない。
 後続の依存整理で製品Cargoを作成した。A01〜A03とPBTオラクルの実装記録は§9に分ける。

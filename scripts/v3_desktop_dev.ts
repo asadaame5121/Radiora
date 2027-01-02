@@ -9,6 +9,8 @@
  * Other arguments are passed to `cargo run`. `--release` is rejected: only a dev build shows
  * the Vite server, and no release build of the v3 page exists yet.
  */
+import { V3_PAGE_CONFIG } from "./v3_page_config.ts";
+
 const UI_ORIGIN = "http://127.0.0.1:5173";
 const VITE_READY_ATTEMPTS = 300;
 const VITE_READY_INTERVAL_MS = 100;
@@ -18,22 +20,6 @@ const ENTRY_WARMUP_TIMEOUT_MS = 120_000;
 const mockShell = Deno.args.includes("--mock-shell");
 const cargoArgs = Deno.args.filter((arg) => arg !== "--mock-shell");
 const UI_ENTRY = mockShell ? "/src/ui/main.ts" : "/src/v3/main.ts";
-/** Merged over tauri.conf.json by tauri-build; a merge replaces the whole windows array. */
-const V3_PAGE_CONFIG = JSON.stringify({
-	app: {
-		windows: [
-			{
-				label: "main",
-				title: "Radiora v3",
-				url: "v3.html",
-				width: 1280,
-				height: 800,
-				minWidth: 640,
-				minHeight: 480,
-			},
-		],
-	},
-});
 if (cargoArgs.includes("--release")) {
 	throw new Error("The dev launcher needs the Vite dev server; release builds are not supported.");
 }
@@ -58,7 +44,7 @@ try {
 	await warmUpEntry();
 	const desktop = new Deno.Command("cargo", {
 		args: ["run", "-p", "radiora-desktop", "--locked", ...cargoArgs],
-		env: mockShell ? {} : { TAURI_CONFIG: V3_PAGE_CONFIG },
+		env: mockShell ? {} : { TAURI_CONFIG: JSON.stringify(V3_PAGE_CONFIG) },
 		stdout: "inherit",
 		stderr: "inherit",
 	}).spawn();

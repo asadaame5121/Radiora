@@ -43,6 +43,10 @@ run = "pnpm run test:ui"
 description = "Run the existing mock application accessibility tests"
 run = "pnpm run test:a11y"
 
+[tasks."test:desktop"]
+description = "Build the v3 app with its page embedded, then run the end-to-end tests on it (Windows only)"
+run = ["node scripts/v3_desktop_e2e_build.ts", "pnpm run test:desktop"]
+
 [tasks.test]
 description = "Run tests for changed files; --staged selects staged paths (working-tree execution)"
 raw_args = true
