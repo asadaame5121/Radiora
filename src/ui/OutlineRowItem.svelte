@@ -15,6 +15,7 @@
 	import MarkdownEditor from "./MarkdownEditor.svelte";
 	import InternalReferenceCompletion from "./InternalReferenceCompletion.svelte";
 	import InlineLinkCompletion from "./InlineLinkCompletion.svelte";
+	import OutlineReferenceItem from "./OutlineReferenceItem.svelte";
 
 	let {
 		row,
@@ -48,11 +49,6 @@
 
 	let rowElement = $state<HTMLElement | null>(null);
 	const REFERENCE_PREFIX_LENGTH = 8;
-	const REFERENCE_STATE_LABEL = {
-		live: "参照",
-		trashed: "参照先はゴミ箱内",
-		missing: "参照先が見つかりません",
-	} as const;
 
 	const NO_INLINE_LINKS = { candidates: [], diagnostics: [] } as const;
 	const editing = $derived(handlers.editing);
@@ -119,12 +115,13 @@
 	>•</button>
 	<div class="internal-reference-editor">
 		{#if row.item.reference}
-			<p class="row-reference" data-reference-state={row.item.reference.state}>
-				<span>{REFERENCE_STATE_LABEL[row.item.reference.state]}</span>
-				{#if row.item.reference.heading}<strong>{row.item.reference.heading}</strong>{/if}
-			</p>
-		{/if}
-		{#if editing && !row.item.reference}
+			<OutlineReferenceItem
+				itemId={row.item.id}
+				reference={row.item.reference}
+				body={row.item.text}
+				onOpenTarget={handlers.openReferenceTarget}
+			/>
+		{:else if editing}
 			<MarkdownEditor
 				value={row.item.text}
 				itemId={row.item.id}
@@ -245,24 +242,6 @@
 		padding: 2px 0;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
-	}
-	.row-reference {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		margin: 0;
-		padding-top: 4px;
-		color: var(--muted);
-		font-size: 11px;
-	}
-	.row-reference strong {
-		color: var(--text);
-	}
-	.row-reference[data-reference-state="trashed"] span {
-		color: var(--amber);
-	}
-	.row-reference[data-reference-state="missing"] span {
-		color: var(--red);
 	}
 	.row-body-preview {
 		margin: 2px 0 0;

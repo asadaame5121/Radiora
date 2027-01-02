@@ -14,6 +14,24 @@ export const block = (n: number, parent: number | null, depth: number, body = `b
 		bodyVersion: `v${n}`,
 	}) satisfies BlockRowDto;
 
+type ReferenceTarget = Extract<BlockRowDto, { kind: "reference" }>["target"];
+
+export const reference = (
+	n: number,
+	parent: number,
+	depth: number,
+	target: ReferenceTarget,
+	heading: string | null = null,
+) =>
+	({
+		id: uuid(n),
+		parentId: uuid(parent),
+		depth,
+		kind: "reference",
+		heading,
+		target,
+	}) satisfies BlockRowDto;
+
 export const workspace = (generation: number, ...topics: BlockRowDto[][]): SavedWorkspaceDto => ({
 	generation,
 	topics: topics.map((blocks) => ({ blocks })),

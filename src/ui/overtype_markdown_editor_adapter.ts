@@ -133,6 +133,10 @@ export class OvertypeMarkdownEditorAdapter implements MarkdownEditorAdapter {
 		this.#generation++;
 		if (this.#compositionTimer !== undefined) clearTimeout(this.#compositionTimer);
 		for (const cleanup of this.#cleanup.splice(0)) cleanup();
+		// A caret just set reports its selectionchange later; the destroyed tooltip must not get it.
+		this.textarea.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), {
+			capture: true,
+		});
 		this.#instance.linkTooltip?.destroy?.();
 		this.#instance.destroy();
 		this.#generation = 0;

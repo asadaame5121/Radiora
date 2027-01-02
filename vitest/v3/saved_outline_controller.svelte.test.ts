@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { SavedOutlineController } from "../../src/v3/saved_outline_controller.svelte.ts";
-import type { BlockRowDto, SavedWorkspaceDto } from "../../src/v3/saved_workspace_dto.ts";
+import type { SavedWorkspaceDto } from "../../src/v3/saved_workspace_dto.ts";
 import { WorkspaceCommandError } from "../../src/v3/workspace_command_error.ts";
-import { block, uuid, workspace } from "./saved_workspace_fixture.ts";
+import { block, reference, uuid, workspace } from "./saved_workspace_fixture.ts";
 
 /** A port whose reads settle by hand, in any order. */
 function manualPort() {
@@ -54,21 +54,18 @@ describe("SavedOutlineController", () => {
 	});
 
 	it("shows a live target's body and keeps trashed and missing targets apart", async () => {
-		const reference = (n: number, target: object, heading: string | null = null) =>
-			({
-				id: uuid(n),
-				parentId: uuid(1),
-				depth: 1,
-				kind: "reference",
-				heading,
-				target,
-			}) as BlockRowDto;
 		const { controller } = await loadedWith(
 			workspace(1, [
 				block(1, null, 0),
-				reference(2, { id: uuid(1), state: "live", body: "代表", bodyVersion: "v" }, "見出し"),
-				reference(3, { id: uuid(8), state: "trashed" }),
-				reference(4, { id: uuid(9), state: "missing" }),
+				reference(
+					2,
+					1,
+					1,
+					{ id: uuid(1), state: "live", body: "代表", bodyVersion: "v" },
+					"見出し",
+				),
+				reference(3, 1, 1, { id: uuid(8), state: "trashed" }),
+				reference(4, 1, 1, { id: uuid(9), state: "missing" }),
 			]),
 		);
 		expect(controller.rows.map((row) => [row.item.text, row.item.reference])).toEqual([
@@ -77,6 +74,55 @@ describe("SavedOutlineController", () => {
 			["", { heading: null, state: "trashed" }],
 			["", { heading: null, state: "missing" }],
 		]);
+	});
+
+	describe("reveal", () => {
+		const nested = (generation = 1) =>
+			workspace(
+				generation,
+				[block(1, null, 0), block(2, 1, 1), block(3, 2, 2), block(4, 2, 2)],
+				[block(5, null, 0), block(6, 5, 1)],
+			);
+
+		it("expands only the collapsed ancestors, and only temporarily", async () => {
+			const { controller, reads } = await loadedWith(nested());
+			for (const n of [1, 2, 5]) controller.toggle(uuid(n));
+			expect(texts(controller)).toEqual(["b1", "b5"]);
+			expect(controller.reveal(uuid(3))).toBe(true);
+			expect(controller.selectedId).toBe(uuid(3));
+			expect(texts(controller)).toEqual(["b1", "b2", "b3", "b4", "b5"]);
+
+			const reading = controller.load();
+			reads[1].resolve(nested(2));
+			await reading;
+			expect(texts(controller)).toContain("b3");
+
+			// The user's own fold is still there: one toggle collapses, the next one expands.
+			controller.toggle(uuid(2));
+			expect(texts(controller)).toEqual(["b1", "b2", "b5"]);
+			controller.toggle(uuid(1));
+			expect(texts(controller)).toEqual(["b1", "b5"]);
+			controller.toggle(uuid(1));
+			expect(texts(controller)).toEqual(["b1", "b2", "b5"]);
+		});
+
+		it("does not turn into a fold when the row was expanded", async () => {
+			const { controller } = await loadedWith(nested());
+			controller.reveal(uuid(3));
+			controller.toggle(uuid(2));
+			expect(texts(controller)).toEqual(["b1", "b2", "b5", "b6"]);
+			controller.toggle(uuid(2));
+			expect(texts(controller)).toEqual(["b1", "b2", "b3", "b4", "b5", "b6"]);
+		});
+
+		it("leaves the revealed row itself collapsed and changes nothing for an unknown ID", async () => {
+			const { controller } = await loadedWith(nested());
+			controller.toggle(uuid(2));
+			controller.reveal(uuid(2));
+			expect(texts(controller)).toEqual(["b1", "b2", "b5", "b6"]);
+			expect(controller.reveal(uuid(9))).toBe(false);
+			expect(controller.selectedId).toBe(uuid(2));
+		});
 	});
 
 	it("publishes only the latest request, whatever order the answers arrive in", async () => {
