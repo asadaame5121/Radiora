@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type Browser, chromium, type Page, test as base, type TestInfo } from "@playwright/test";
 import { E2E_IDENTIFIER } from "../../scripts/v3_page_config.ts";
 
@@ -107,6 +108,7 @@ export class DesktopApp {
 /** A synthetic workspace in a temporary folder, and the app processes started on it. */
 export class DesktopWorkspace {
 	private readonly apps: DesktopApp[] = [];
+	private writeBlocker: DatabaseSync | null = null;
 	private readonly root: string;
 
 	private constructor(root: string) {
@@ -126,7 +128,22 @@ export class DesktopWorkspace {
 		return app;
 	}
 
+	/**
+	 * Makes every save fail until the returned function is called, by holding the write lock of the
+	 * database as another program could. The data is not changed.
+	 */
+	blockWrites(): () => void {
+		const blocker = new DatabaseSync(join(this.dataDir, "workspace.db"));
+		this.writeBlocker = blocker;
+		blocker.exec("BEGIN IMMEDIATE");
+		return () => {
+			blocker.close();
+			this.writeBlocker = null;
+		};
+	}
+
 	async dispose(testInfo: TestInfo): Promise<void> {
+		this.writeBlocker?.close();
 		for (const app of this.apps) await app.dispose(testInfo);
 		await removeFolder(this.root);
 	}
