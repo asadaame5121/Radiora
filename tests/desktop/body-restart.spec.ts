@@ -4,12 +4,13 @@ import { test } from "./desktop_app.ts";
 /** Bodies of the synthetic workspace (`bodies` in radiora-infra `workspace/fixture.rs`). */
 const TOPIC = "二つ目のTopic";
 const CHILD = "参照項目の子";
+const REFERENCE_HEADING = "固有見出し";
 
 function editorOf(row: Locator): Locator {
 	return row.locator("textarea[data-item-id]");
 }
 
-/** The rows as the user sees them, in order: nesting, editable body or shown text. */
+/** The rows as the user sees them, in order: nesting, and the editable body or the reference item. */
 async function outline(page: Page): Promise<unknown[]> {
 	await expect(page.getByRole("treeitem").first()).toBeVisible();
 	return page.getByRole("treeitem").evaluateAll((rows) =>
@@ -17,8 +18,7 @@ async function outline(page: Page): Promise<unknown[]> {
 			id: row.getAttribute("data-outline-row-id"),
 			level: row.getAttribute("aria-level"),
 			body: row.querySelector("textarea")?.value ?? null,
-			reference: row.querySelector(".row-reference")?.textContent ?? null,
-			text: row.querySelector(".row-text")?.textContent ?? null,
+			reference: row.querySelector("[data-reference-state]")?.parentElement?.innerText ?? null,
 		})),
 	);
 }
@@ -41,6 +41,10 @@ test("edited bodies and the outline come back after the app is closed and starte
 	const first = await workspace.start();
 	const page = await first.open();
 	const original = await outline(page);
+	// Otherwise a renamed attribute would leave reference items out of the comparison unnoticed.
+	expect(original).toContainEqual(
+		expect.objectContaining({ reference: expect.stringContaining(REFERENCE_HEADING) }),
+	);
 	await append(page, TOPIC, "に追記 🌱");
 	await append(page, CHILD, "\n二行目 e\u0301");
 	const edited = await outline(page);
