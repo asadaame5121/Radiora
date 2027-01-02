@@ -485,7 +485,7 @@ commandは`save_block_body`・`retry_pending_save`・
 
 - 読取りcommand/DTO/version
   tokenは[v3 IPC read model](v3-ipc-read-model.md)で決定・実装済み（#403）。
-  本文の保存・競合・retryも実装済み（#419）。複合command、workspace共通Undoの配線は残る。
+  本文の保存・競合・retryも実装済み（#419）。参照項目への反映と代表への移動も実装済み（#423）。複合command、workspace共通Undoの配線は残る。
 - 採用済みの入力/IME/構造操作の区切り、autosaveとの独立、再起動時の空履歴を製品UIで検証する。
 - 別paneのUndoでは対象通知と明示移動、現在のeditorでは有効なcaret復帰を検証する。
   navigation・draft/focusの所有と要求失効を維持し、履歴managerから画面を直接変更しない。

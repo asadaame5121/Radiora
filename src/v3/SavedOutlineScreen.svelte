@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import { DEFAULT_UI_VOCABULARY } from "../shared/ui_vocabulary.ts";
+	import { OutlineFocusAdapter } from "../ui/outline_focus_adapter.ts";
 	import type { OutlineRowSource } from "../ui/outline_row_source.ts";
 	import type { OutlineHelpers, OutlineRowHandlers } from "../ui/outline_row_types.ts";
+	import type { EnsureOutlineRowMounted } from "../ui/outline_viewport_adapter.ts";
 	import { outlineEditorId } from "../ui/outline_virtual_view_adapter.ts";
 	import { OutlineVirtualViewportController } from "../ui/outline_virtual_viewport_controller.svelte.ts";
 	import OutlineView from "../ui/OutlineView.svelte";
@@ -35,6 +37,21 @@
 	const canRetry = $derived(
 		editing.failure !== null || controller.error?.kind === "persist_pending",
 	);
+	/** The Block whose save state is shown: the selected one, or the target it refers to. */
+	const statusTarget = $derived.by(() => {
+		const id = controller.selectedId;
+		if (!id) return null;
+		if (controller.savedBody(id)) return { id, prefix: "" };
+		const target = controller.liveTargetId(id);
+		return target ? { id: target, prefix: "参照先: " } : null;
+	});
+	let ensureMounted: EnsureOutlineRowMounted | null = null;
+	/** Only the latest move may take the focus, and only while its target stays selected. */
+	const focus = new OutlineFocusAdapter({
+		context: () => ({ pane: "saved-outline", origin: null }),
+		canFocus: (id) => controller.selectedId === id,
+		ensureMounted: async (id, current) => (await ensureMounted?.(id, current)) ?? false,
+	});
 	const viewport = new OutlineVirtualViewportController({
 		rowIds: () => controller.rows.map((row) => row.item.id),
 		protectedIds: () => (controller.selectedId ? [controller.selectedId] : []),
@@ -46,6 +63,7 @@
 		},
 		toggle: (row) => controller.toggle(row.item.id),
 		selectOccurrence: select,
+		openReferenceTarget: openTarget,
 		editing: {
 			updateLocalText: (id, textarea) => editing.input(id, textarea.value),
 		},
@@ -62,6 +80,21 @@
 		controller.select(id);
 	}
 
+	/** Moves to the Block a reference item shows; like a selection, it never waits for a save. */
+	function openTarget(referenceId: string): void {
+		const target = controller.liveTargetId(referenceId);
+		if (!target) return;
+		void editing.flushForNavigation();
+		if (controller.reveal(target)) focus.request(target, undefined, () => true);
+	}
+
+	function registerEnsureMounted(port: EnsureOutlineRowMounted): () => void {
+		ensureMounted = port;
+		return () => {
+			if (ensureMounted === port) ensureMounted = null;
+		};
+	}
+
 	function saveOnShortcut(event: KeyboardEvent): void {
 		if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
 		event.preventDefault();
@@ -76,6 +109,7 @@
 	onMount(() => {
 		void controller.load();
 		return () => {
+			focus.dispose();
 			editing.dispose();
 			controller.dispose();
 		};
@@ -91,9 +125,9 @@
 	onfocusout={(event) => withEditor(event, (id) => editing.save(id))}
 >
 	<div class="toolbar">
-		{#if controller.selectedId}
-			<span role="status" data-save-status={editing.statusOf(controller.selectedId)}>
-				{STATUS_LABEL[editing.statusOf(controller.selectedId)]}
+		{#if statusTarget}
+			<span role="status" data-save-status={editing.statusOf(statusTarget.id)}>
+				{statusTarget.prefix}{STATUS_LABEL[editing.statusOf(statusTarget.id)]}
 			</span>
 		{/if}
 		<button
@@ -133,6 +167,7 @@
 	{#if controller.loaded || controller.loading}
 		<OutlineView
 			{viewport}
+			{registerEnsureMounted}
 			outlineContextTitle="アウトライン"
 			visibleRows={rows}
 			vocabulary={DEFAULT_UI_VOCABULARY}

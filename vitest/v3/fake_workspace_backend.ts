@@ -6,9 +6,11 @@ import {
 	WorkspaceCommandError,
 	type WorkspaceErrorKind,
 } from "../../src/v3/workspace_command_error.ts";
-import { uuid, workspace } from "./saved_workspace_fixture.ts";
+import { block, reference, uuid, workspace } from "./saved_workspace_fixture.ts";
 
 type Body = { body: string; bodyVersion: string };
+/** Place of a Block or, with `target`, of a reference item. The first row of a Topic is its root. */
+type Place = { n: number; under?: number; depth?: number; target?: number; heading?: string };
 type Pending = { request: SaveBlockBodyRequest; next: Body };
 
 const refuse = (kind: WorkspaceErrorKind, blockId: string | null = null) =>
@@ -16,11 +18,14 @@ const refuse = (kind: WorkspaceErrorKind, blockId: string | null = null) =>
 
 /**
  * A small model of the Rust writer: receipts before the version check, per-Block versions that
- * never repeat, and one applied change that may await persistence. Each Block is a Topic root.
+ * never repeat, and one applied change that may await persistence. Each Block is a Topic root
+ * unless `outline` places it.
  */
 export class FakeWorkspaceBackend implements SavedWorkspacePort, BlockBodyPort {
 	readonly blocks = new Map<string, Body>();
 	readonly trashed = new Set<string>();
+	/** Topics in outline order. The caller lists no descendant of a trashed Block. */
+	outline: readonly (readonly Place[])[] | null = null;
 	/** Every save request received, in order. */
 	readonly received: SaveBlockBodyRequest[] = [];
 	/** Bodies made durable, in order: a save applied twice would show up twice. */
@@ -50,12 +55,30 @@ export class FakeWorkspaceBackend implements SavedWorkspacePort, BlockBodyPort {
 	async read() {
 		this.calls.read += 1;
 		if (this.#pending) throw refuse("persist_pending");
+		if (this.outline) {
+			const topics = this.outline.map((places) => places.flatMap((place) => this.#row(place)));
+			return workspace(this.#generation, ...topics);
+		}
 		const topics = [...this.blocks]
 			.filter(([id]) => !this.trashed.has(id))
 			.map(([id, body]): BlockRowDto[] => [
 				{ id, parentId: null, depth: 0, kind: "block", ...body },
 			]);
 		return workspace(this.#generation, ...topics);
+	}
+
+	#row({ n, under, depth = 0, target, heading }: Place): BlockRowDto[] {
+		const id = uuid(target ?? n);
+		const body = this.blocks.get(id);
+		if (target !== undefined && under !== undefined) {
+			const row = (target: Parameters<typeof reference>[3]) => [
+				reference(n, under, depth, target, heading),
+			];
+			if (!body) return row({ id, state: "missing" });
+			return row(this.trashed.has(id) ? { id, state: "trashed" } : { id, state: "live", ...body });
+		}
+		if (!body || this.trashed.has(id)) return [];
+		return [{ ...block(n, under ?? null, depth), ...body }];
 	}
 
 	async save(request: SaveBlockBodyRequest) {
